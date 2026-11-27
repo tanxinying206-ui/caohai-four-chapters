@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "project": "草海四章",
+  "note": "entry / adapter 路径相对 game 根目录。sha256 为定版原件的校验值，服务器与前端都以此为准。final 席位在收到大地图交接包前保持 pending，服务端会阻断转场并把原因回报给四个客户端。",
+  "protocolVersion": 3,
+  "coop": {
+    "seats": 4,
+    "distinctHeroes": true,
+    "explorationSeconds": 60,
+    "explorationStartsAt": "first-native-safe-finish",
+    "requireAllExplicitConsents": true,
+    "requireFinalPreflight": true,
+    "oneSharedFinalInstance": true,
+    "seatRetentionSeconds": 120
+  },
+  "maps": [
+    {
+      "mapId": "small-hoverfly",
+      "role": "small",
+      "seatIndex": 1,
+      "heroId": "hoverfly",
+      "heroName": "蚜蝇",
+      "heroLatin": "HOVERFLY",
+      "title": "草海·螳螂岛之夜",
+      "subtitle": "贴纸手账版",
+      "accent": "#7f9dc9",
+      "entry": "maps/small-hoverfly/original/草海_螳螂岛_夜_贴纸手账版.html",
+      "adapter": "adapters/small-hoverfly.mjs",
+      "sha256": "71b54f5e83ebce688a5a22f4de3729c3595c9122e9b30e511db420b44dbcd98f",
+      "sizeBytes": 30452185,
+      "objective": "采齐三类不同的花，把花粉送进喷泉光域完成授粉",
+      "objectiveShort": "三类授粉",
+      "controls": "WASD/方向键平移 · Shift 加速 · E 升 Q/C 降 · 拖拽转视角 · F 采粉 · 空格伪装 · B 手账",
+      "safeHint": "完成三类授粉后点结算里的「巡游花园」，等双螳螂回洞睡眠",
+      "touch": {
+        "move": true,
+        "up": "KeyE",
+        "down": "KeyQ",
+        "accel": "ShiftLeft",
+        "action": "KeyF",
+        "extras": [
+          "Space",
+          "KeyB",
+          "KeyR"
+        ]
+      },
+      "tone": {
+        "sky": "#101a2b",
+        "glow": "#9db8d8",
+        "grass": "#1b2a3a"
+      },
+      "patched": "已注入 /app/unified-pad.js + 键鼠航向微调（A/D ±30° 且方向已校正：D 右 A 左；镜头不动；转弯压身；p118 另放开左键镜头限幅）"
+    },
+    {
+      "mapId": "small-bumblebee",
+      "role": "small",
+      "seatIndex": 2,
+      "heroId": "bumblebee",
+      "heroName": "熊蜂",
+      "heroLatin": "BUMBLEBEE",
+      "title": "草海·暖暮",
+      "subtitle": "草甸手记",
+      "accent": "#e0a163",
+      "entry": "maps/small-bumblebee/original/草海_暖暮_完整音效版.html",
+      "adapter": "adapters/small-bumblebee.mjs",
+      "sha256": "dc00565cc6489b545506625fcfb034aee0db977fccdedf5a9d1cf183d9b5b1da",
+      "sizeBytes": 78864599,
+      "objective": "舀水→运水→浇花，把整片花田浇到 28/28 开花",
+      "objectiveShort": "花开 28/28",
+      "controls": "WASD/方向键飞行 · Space/E 升 · C/Q 降 · Shift 加速 · F 拾取/舀水/浇花 · G 放下 · 拖拽转视角 · 滚轮远近",
+      "safeHint": "第 4 趟浇水后花田全开，等通关提示条消失即可开放探索计时",
+      "touch": {
+        "move": true,
+        "up": "Space",
+        "down": "KeyC",
+        "accel": "ShiftLeft",
+        "action": "KeyF",
+        "extras": [
+          "KeyG",
+          "KeyR"
+        ]
+      },
+      "tone": {
+        "sky": "#2a1c17",
+        "glow": "#f0b878",
+        "grass": "#3a2a1c"
+      },
+      "patched": "已注入 /app/unified-pad.js + 键鼠航向微调（A/D ±30° 且方向已校正：D 右 A 左；镜头不动；转弯压身；p118 另放开左键镜头限幅）"
+    },
+    {
+      "mapId": "small-beetle",
+      "role": "small",
+      "seatIndex": 3,
+      "heroId": "beetle",
+      "heroName": "金龟子",
+      "heroLatin": "BEETLE",
+      "title": "花园弹射",
+      "subtitle": "金龟子",
+      "accent": "#a8c977",
+      "entry": "maps/small-beetle/original/花园弹射.html",
+      "adapter": "adapters/small-beetle.mjs",
+      "sha256": "7c0366ca477b6504b7d1d6bc06cacc267e6a1582cfc32ea4ea789e0c42717285",
+      "sizeBytes": 51997878,
+      "objective": "走位并弹射打穿 4 块石头，穿过花园门洞",
+      "objectiveShort": "破 4 石进门",
+      "controls": "WASD/方向键走位 · F 瞄准/点灯 · 单击发射 · 通关后自由飞：鼠标转向 / W 前进 / A·D ±30° / E·空格升 / C·Q降 / Shift 加速",
+      "safeHint": "结算卡淡入结束后才开放探索计时（约 0.6 秒）",
+      "touch": {
+        "move": true,
+        "up": "KeyE",
+        "down": "KeyQ",
+        "accel": "ShiftLeft",
+        "action": "Space",
+        "extras": [
+          "KeyC",
+          "KeyF",
+          "KeyR"
+        ]
+      },
+      "tone": {
+        "sky": "#1a2318",
+        "glow": "#c8dc92",
+        "grass": "#26301f"
+      },
+      "patched": "通关后的自由飞行段已与三张蜜蜂图统一：鼠标定航向、W/S 前后、A/D 只偏机头 ±30°（镜头不动）、E/空格升、C/Q 降、Shift 加速；地面走位仍是八向平移"
+    },
+    {
+      "mapId": "small-bee",
+      "role": "small",
+      "seatIndex": 4,
+      "heroId": "bee",
+      "heroName": "蜜蜂",
+      "heroLatin": "BEE",
+      "title": "草海·荒原拾遗",
+      "subtitle": "裂谷沉浸式版 v2",
+      "accent": "#d8a24f",
+      "entry": "maps/small-bee/original/草海_裂谷沉浸式版_v2_p118_荒原拾遗.html",
+      "adapter": "adapters/small-bee.mjs",
+      "sha256": "a44b3043427526ed45933fe2f66cff66af8d6c89caeb821256732d53cd6870f7",
+      "sizeBytes": 27245658,
+      "objective": "每条路线采齐三处花合成蜂蜡，把蜂巢修复到 2/2",
+      "objectiveShort": "蜂巢修复 2/2",
+      "controls": "WASD/方向键飞行 · E 升 Q 降 · Shift 加速 · 拖拽转视角 · F 采粉 · 空隙停稳按空格合成",
+      "safeHint": "修复 2/2 后要看完自动入巢与祝福，才能开放探索计时",
+      "touch": {
+        "move": true,
+        "up": "KeyE",
+        "down": "KeyQ",
+        "accel": "ShiftLeft",
+        "action": "KeyF",
+        "extras": [
+          "Space",
+          "Escape"
+        ]
+      },
+      "tone": {
+        "sky": "#241a14",
+        "glow": "#e8c07a",
+        "grass": "#33251a"
+      },
+      "patched": "已注入 /app/unified-pad.js + 键鼠航向微调（A/D ±30° 且方向已校正：D 右 A 左；镜头不动；转弯压身；p118 另放开左键镜头限幅）"
+    }
+  ],
+  "final": {
+    "mapId": "final-world",
+    "role": "final",
+    "status": "ready",
+    "title": "草海 · 最后的嗡鸣",
+    "subtitle": "两处边缘 + 跳瓶盖",
+    "entry": "maps/final-world/runtime/shell.html",
+    "adapter": "adapters/final-world.mjs",
+    "sha256": "80c5df6f1570e6508cda55e0a04c2a8f863c5a3f79747da9d6a0c128f32164a1",
+    "sizeBytes": 6424,
+    "sharedObjective": "在大地图收集两枚瓶盖，回到传送门按确认键进入最后的嗡鸣",
+    "source": {
+      "entry": "maps/final-world/original/preview.html",
+      "sha256": "637e51150293966861b7751964a19d594d7a65ba385aba96bab5fe3573490d24",
+      "sizeBytes": 130819904,
+      "note": "包内提供的原件，逐字节保留、未参与运行；运行版是拆开后的 shell/world/mini 三件"
+    },
+    "runtime": {
+    "shell": "maps/final-world/runtime/shell.html",
+    "world": "maps/final-world/runtime/world.html",
+    "worldSha256": "a0d4604f2568e508ebc3b9eff4ae3357556f3ff76e4345844a62f65b8ddee9f0",
+    "worldSizeBytes": 25878572,
+    "worldNote": "两处边缘大地图。套统一键鼠手感（W 前进 / 鼠标转向 / A·D ±30°），摇杆走同一张表",
+    "mini": "maps/final-world/runtime/mini.html",
+      "miniSha256": "e10cb58b76b17a7bcadf3f42b9efe09335a6dc28eb5600fad8d40e7bd44aaa01",
+      "miniNote": "最后的嗡鸣（跳瓶盖）。首次按确认键进入才加载，102 MB；带 ?room= 时连 /ws/tlh 的权威房间，四人同场",
+      "miniSizeBytes": 104885741
+    },
+    "entryMode": "confirm-key",
+    "sharedObjectiveOwner": "world.html",
+    "note": "原件是「壳 + 大地图 + 跳瓶盖」三合一（srcdoc 内嵌 130 MB）。运行版拆成外链三件：壳保留 FINAL_PORTAL/FINAL_FAIL/FINAL_WON 协议，大地图套用统一键鼠手感，进入挑战改为玩家按确认键。终局本身仍是单机渲染 + 3 名 AI 队友（mini.html 内 __TLH_SINGLE__），四人同场需要原作者那套 npm start 服务端，未随包提供。",
+    "spectate": "死亡演出 2.2 秒后收为下半屏，名单可点；确认键（F/E）与 Q 等价换人"
+  },
+  "patchNote": "三张蜜蜂图的原件已就地注入统一操控层与键鼠手感补丁，sha256/sizeBytes 是注入后的定版值。纯原件在 _backup/2026-11-25_1505/game 内，可整份还原。"
+}

@@ -1,0 +1,1 @@
+网页与联机服务一同部署为单实例 Node.js Web Service。构建命令 npm run build，启动命令 npm start，健康检查 /api/health。Render 可使用仓库根目录的 render.yaml。计费档位在托管账户内确认。主站共享 HTTPS、/api/events 和 /ws/tlh。房间存于进程内存，服务器重启后重新开房。

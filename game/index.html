@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>草海四章 · 四英雄联机网页游戏</title>
+<meta name="description" content="四只昆虫，四张小地图，一张共享终局。四人联机或单人探索。" />
+<meta name="robots" content="noindex, nofollow, noarchive" />
+<link rel="stylesheet" href="app/styles.css" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307100e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23d9a45b'/%3E%3C/svg%3E" />
+</head>
+<body>
+
+<!-- 背景主视觉：草海地平线，纯 CSS/SVG，不依赖图片 -->
+<div class="scene" aria-hidden="true">
+  <div class="scene-sky"></div>
+  <div class="scene-glow"></div>
+  <svg class="scene-grass scene-grass--far" id="grass-far" viewBox="0 0 1600 380" preserveAspectRatio="none"></svg>
+  <svg class="scene-grass scene-grass--near" id="grass-near" viewBox="0 0 1600 300" preserveAspectRatio="none"></svg>
+  <div class="scene-motes" id="motes"></div>
+  <div class="scene-vignette"></div>
+</div>
+
+<header class="chrome">
+  <button class="chrome-brand" data-action="home" aria-label="回首页">
+    <span class="chrome-mark" aria-hidden="true"></span>
+    <span class="chrome-title">草海四章</span>
+    <span class="chrome-latin">CAOHAI · FOUR</span>
+  </button>
+  <nav class="chrome-nav">
+    <span class="chrome-phase" id="chrome-phase"></span>
+    <button class="ghost-btn" data-action="help">说明</button>
+    <button class="ghost-btn" data-action="sound" id="sound-btn" aria-pressed="true">声音 开</button>
+  </nav>
+</header>
+
+<main id="views">
+
+  <!-- ============ 首屏 ============ -->
+  <section class="view view--home" data-view="home">
+   <div class="home-main">
+    <div class="home-copy">
+      <p class="eyebrow">四英雄 · 四张小地图 · 一张共享终局</p>
+      <h1 class="display">草海<em>四章</em></h1>
+      <p class="lede">草海入夜，四只昆虫各自启程。先完成自己的地图，把探索时间用完，全队同意后一起走向同一片荒原。</p>
+      <div class="home-actions">
+        <button class="cta cta--primary" data-action="mode-coop">
+          <span class="cta-label">四人联机</span>
+          <span class="cta-sub">创建房间 · 邀请码加入 · 四席不同英雄</span>
+        </button>
+        <button class="cta cta--ghost" data-action="mode-solo">
+          <span class="cta-label">单人探索</span>
+          <span class="cta-sub">手选或随机英雄 · 无需房间服务</span>
+        </button>
+      </div>
+      <p class="home-note" id="home-note">终局大地图尚未交接：本版可完成选角、四图并行、个人探索计时与传送同意，转场会停在预检。</p>
+    </div>
+    <aside class="home-ledger" aria-label="当前收包状态">
+      <p class="eyebrow">收包状态</p>
+      <dl id="ledger"></dl>
+    </aside>
+   </div>
+    <div class="home-roster" id="home-roster"></div>
+  </section>
+
+  <!-- ============ 选角 ============ -->
+  <section class="view view--select" data-view="select" hidden>
+    <div class="view-head">
+      <div>
+        <p class="eyebrow" id="select-eyebrow">单人探索</p>
+        <h2 class="h2">选择你的英雄</h2>
+      </div>
+      <div class="view-head-actions">
+        <button class="ghost-btn" data-action="random-hero" id="random-btn">随机英雄</button>
+        <button class="ghost-btn" data-action="back-home">返回</button>
+      </div>
+    </div>
+    <div class="roster" id="roster" role="listbox" aria-label="英雄列表" tabindex="0"></div>
+    <div class="roster-confirm">
+      <p class="roster-hint" id="roster-hint">左右滑动或点击卡片查看，确认后进入玩法介绍。</p>
+      <p class="solo-progress" id="solo-progress" hidden>单人存档：还没有通关记录</p>
+      <div class="roster-actions">
+        <button class="ghost-btn ghost-btn--tiny" data-action="clear-progress" id="clear-progress-btn" hidden>清空存档</button>
+        <button class="cta cta--primary cta--compact" data-action="enter-final" id="enter-final-btn" hidden>进入大地图</button>
+        <button class="cta cta--primary cta--compact" data-action="confirm-hero" id="confirm-hero">确认英雄</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 玩法介绍 ============ -->
+  <section class="view view--brief" data-view="brief" hidden>
+    <div class="brief-sheet">
+      <div class="brief-head">
+        <p class="eyebrow" id="brief-eyebrow">英雄</p>
+        <h2 class="h2" id="brief-title">—</h2>
+        <p class="brief-sub" id="brief-sub">—</p>
+      </div>
+      <dl class="brief-grid">
+        <div><dt>本图目标</dt><dd id="brief-objective">—</dd></div>
+        <div><dt>桌面操作</dt><dd id="brief-controls">—</dd></div>
+        <div><dt>收尾提示</dt><dd id="brief-safe">—</dd></div>
+        <div><dt>触控</dt><dd id="brief-touch">—</dd></div>
+      </dl>
+      <div class="brief-actions">
+        <button class="cta cta--primary cta--compact" data-action="start-map" id="start-map">进入地图</button>
+        <button class="ghost-btn" data-action="back-select">换一个英雄</button>
+      </div>
+    </div>
+    <div class="brief-media" id="brief-media"></div>
+  </section>
+
+  <!-- ============ 联机入口 ============ -->
+  <section class="view view--enter" data-view="enter" hidden>
+    <div class="panel panel--enter">
+      <p class="eyebrow">四人联机</p>
+      <h2 class="h2">进入同一片草海</h2>
+      <div class="enter-grid">
+        <div class="enter-block">
+          <label class="field-label" for="inp-name">你的称呼</label>
+          <input class="field" id="inp-name" maxlength="14" placeholder="随手起个名字" autocomplete="off" />
+          <button class="cta cta--primary cta--compact" data-action="create-room">创建房间</button>
+        </div>
+        <div class="enter-block">
+          <label class="field-label" for="inp-code">房间码</label>
+          <input class="field field--code" id="inp-code" maxlength="6" placeholder="5 位码" autocomplete="off" spellcheck="false" />
+          <button class="cta cta--ghost cta--compact" data-action="join-room">加入房间</button>
+        </div>
+      </div>
+      <p class="enter-note" id="enter-note">手机和电脑都可用浏览器加入。把邀请链接发给队友，或者让队友在这里输入房间码。</p>
+      <button class="ghost-btn" data-action="back-home">返回首页</button>
+    </div>
+  </section>
+
+  <!-- ============ 大厅 ============ -->
+  <section class="view view--lobby" data-view="lobby" hidden>
+    <div class="lobby-head">
+      <div>
+        <p class="eyebrow">房间码 · 发给队友</p>
+        <div class="room-code" id="room-code">—</div>
+      </div>
+      <div class="lobby-head-actions">
+        <button class="ghost-btn" data-action="copy-invite">复制邀请链接</button>
+        <button class="ghost-btn" data-action="leave-room">离开房间</button>
+      </div>
+    </div>
+
+    <div class="lobby-body">
+      <div class="seats" id="seats"></div>
+      <aside class="lobby-aside">
+        <p class="eyebrow">本局规则</p>
+        <ul class="rule-list" id="rule-list"></ul>
+      </aside>
+    </div>
+
+    <div class="lobby-foot">
+      <p class="lobby-hint" id="lobby-hint">四席齐备、四个不同英雄、全员准备后由房主开局。</p>
+      <div class="lobby-actions">
+        <button class="ghost-btn" data-action="back-select" id="change-hero">改选英雄</button>
+        <button class="ghost-btn" data-action="toggle-ready" id="ready-btn">准备</button>
+        <button class="cta cta--primary cta--compact" data-action="start-run" id="start-run">开局</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 地图舞台 ============ -->
+  <section class="view view--play" data-view="play" hidden>
+    <div class="stage" id="stage">
+      <div class="stage-frame" id="stage-frame"></div>
+      <div class="touch-root" id="touch-root"></div>
+      <div class="stage-top">
+        <button class="stage-pill" data-action="toggle-team" id="team-btn">
+          <span class="pill-dot" id="pill-dot"></span><span id="team-btn-text">队伍</span>
+        </button>
+        <div class="stage-pill stage-pill--status" id="stage-status">正在载入地图…</div>
+      </div>
+      <div class="stage-loading" id="stage-loading" role="status">
+        <div class="loading-card">
+          <p class="eyebrow" id="loading-eyebrow">载入地图</p>
+          <p class="loading-title" id="loading-title">正在装配场景</p>
+          <p class="loading-note" id="loading-note">大文件首帧较慢，请稍候。载入完成前不会有任何操作响应。</p>
+          <div class="loading-bar"><i id="loading-bar"></i></div>
+        </div>
+      </div>
+      <div class="stage-banner" id="stage-banner" hidden></div>
+    </div>
+    <aside class="drawer" id="team-drawer" hidden aria-label="队伍与传送">
+      <div class="drawer-head">
+        <p class="eyebrow" id="drawer-eyebrow">队伍</p>
+        <button class="ghost-btn" data-action="toggle-team">收起</button>
+      </div>
+      <div class="drawer-body" id="drawer-body"></div>
+      <div class="drawer-foot" id="drawer-foot"></div>
+    </aside>
+  </section>
+
+  <!-- ============ 终局占位 ============ -->
+  <section class="view view--final" data-view="final" hidden>
+    <div class="panel panel--final" id="final-panel">
+      <p class="eyebrow">终局预检</p>
+      <h2 class="h2" id="final-title">终局大地图尚未交接</h2>
+      <p class="lede" id="final-lede">四席的主任务与探索窗口已经全部完成并记录在服务端。转场在预检处停下，等大地图原件到齐后重试即可，不需要重打小地图。</p>
+      <div class="final-grid" id="final-grid"></div>
+      <div class="final-actions">
+        <button class="cta cta--primary cta--compact" data-action="retry-preflight" id="retry-preflight">重试预检</button>
+        <button class="ghost-btn" data-action="toggle-team">查看队伍</button>
+        <button class="ghost-btn" data-action="leave-to-home">回首页</button>
+      </div>
+      <p class="final-note" id="final-note"></p>
+    </div>
+
+    <div class="stage stage--final" id="final-stage" hidden>
+      <div class="stage-frame" id="final-frame"></div>
+      <div class="touch-root" id="final-touch-root"></div>
+      <div class="stage-loading" id="final-loading" role="status">
+        <div class="loading-card">
+          <p class="eyebrow">载入终局</p>
+          <p class="loading-title" id="final-loading-title">正在打开草海</p>
+          <p class="loading-note" id="final-loading-note">终局大地图 130 MB，首帧比小地图更慢。装配完成后会自动进入，无需刷新。</p>
+        </div>
+      </div>
+      <div class="final-hud">
+        <div class="final-hud-left">
+          <p class="eyebrow" style="margin:0">终局 · 草海</p>
+          <b id="final-hud-title">最后的嗡鸣</b>
+          <span id="final-hud-sub">带两枚瓶盖回传送门，按 F 进入</span>
+        </div>
+        <div class="final-hud-right">
+          <button class="ghost-btn" data-action="final-exit" id="final-exit-btn" hidden>返回选角</button>
+          <button class="ghost-btn" data-action="toggle-team">队伍</button>
+          <button class="ghost-btn" data-action="final-reload">重载终局</button>
+        </div>
+      </div>
+      <div class="final-hud final-hud--foot" id="final-hud-foot" hidden></div>
+    </div>
+  </section>
+
+  <!-- ============ 说明 ============ -->
+  <section class="view view--help" data-view="help" hidden>
+    <div class="panel panel--help">
+      <p class="eyebrow">说明</p>
+      <h2 class="h2">怎么玩，怎么联</h2>
+      <ol class="help-list">
+        <li><b>四人联机</b>　一人创建房间拿到 5 位房间码，其余三人用邀请链接或房间码加入。四人各选一个不同英雄，全部准备后房主开局。</li>
+        <li><b>各进各的图</b>　开局后每台设备只加载自己的小地图，队友进度以服务端快照为准。原地图的键位、UI、坐标都没有改动。</li>
+        <li><b>探索时间</b>　主任务完成、原图过场收尾后，服务端给你一段个人探索时间（默认 60 秒，可配置）。先完成的人先开始计时，最后完成的人也拿满时间。</li>
+        <li><b>传送同意</b>　四个人的窗口全部结束后才开放「准备传送」。全员明确同意并预检通过，才会统一转场。</li>
+        <li><b>单人</b>　不连房间服务，可手选或随机，随时继续探索或结束本图换英雄；未完成退出不计通关。</li>
+        <li><b>终局</b>　大地图原件尚未交接，本版转场会停在预检并原样保留进度，等补图后重试。</li>
+      </ol>
+      <div class="help-keys">
+        <p class="field-label">通用键位</p>
+        <p>方向键 / Tab 在界面里移动焦点，Enter 确认，Esc 关闭弹层。地图内的键位沿用各图原件。</p>
+      </div>
+      <button class="ghost-btn" data-action="close-help">知道了</button>
+    </div>
+  </section>
+
+</main>
+
+<div class="modal-root" id="modal-root" hidden></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script type="module" src="app/app.js"></script>
+</body>
+</html>

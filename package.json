@@ -1,0 +1,1 @@
+{"name":"caohai-four-chapters","version":"1.0.0","private":true,"engines":{"node":"22.x"},"scripts":{"build":"node restore-assets.cjs","start":"node game/server/server.js"}}

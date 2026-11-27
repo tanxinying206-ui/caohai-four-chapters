@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: caohai-four-chapters
+    runtime: node
+    buildCommand: npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: GAME_HOST
+        value: 0.0.0.0
+      - key: GAME_OPEN
+        value: '0'

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>草海 · 最后的嗡鸣</title>
+<style>
+  html, body, iframe { margin: 0; width: 100%; height: 100%; border: 0; background: #101e17; }
+  iframe { position: fixed; inset: 0; }
+  iframe[hidden] { display: none; }
+  #notice {
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 9;
+    background: #10251ee8; color: #f4ead4; padding: 10px 20px; border-radius: 12px;
+    font: 14px sans-serif; pointer-events: none; max-width: min(92vw, 720px);
+    text-align: center; letter-spacing: .02em;
+  }
+</style>
+</head>
+<body>
+<iframe id="world" title="草海大地图" src="world.html"></iframe>
+<iframe id="mini" title="最后的嗡鸣" hidden></iframe>
+<div id="notice">带上两枚瓶盖回到传送门，按 F 进入最后的嗡鸣</div>
+<script>
+/* ============================================================
+   终局壳层 · 与原件 preview.html 的差别只有三点：
+   1) 两个内嵌页改成外链文件（原件是 130 MB 的 srcdoc 字符串），
+      最后的嗡鸣有 102 MB，改成按需加载 —— 不进挑战就不下载。
+   2) 进入不再由大地图自动触发，改为玩家在门口按确认键（F / 手柄右确认）。
+   3) 大地图进入后会真的冻结（原件里 __finalPause 在 world 里并不存在，
+      调用是空转，等于两个场景抢 GPU）。
+   协议本身没动：FINAL_PORTAL / FINAL_FAIL / FINAL_WON 原样保留。
+   ============================================================ */
+(function () {
+  'use strict';
+  var W = document.getElementById('world');
+  var M = document.getElementById('mini');
+  var N = document.getElementById('notice');
+  var stage = 'WORLD';
+  var miniLoaded = false;
+  var wonTimer = 0;
+  /* 结算卡自己的入场动画约 0.6 s，留 2.6 s 让玩家看清"通关"再回大地图 */
+  var WON_HOLD_MS = 2600;
+
+  /* 四英雄总入口挂这个壳时会带上 ?room=房间号&name=昵称。
+     有了房间号，四个人的"最后的嗡鸣"就连到同一间权威房间；
+     没有就还是原来的单机演示（自带 3 名 AI）。 */
+  var QS = new URLSearchParams(location.search || '');
+  var roomCode = (QS.get('room') || '').trim();
+  var playerName = (QS.get('name') || '').trim();
+
+  function miniUrl() {
+    if (!roomCode) return 'mini.html';
+    return 'mini.html?room=' + encodeURIComponent(roomCode) +
+      '&name=' + encodeURIComponent(playerName);
+  }
+
+  /* 外层（四英雄总入口）用适配器读这个对象判断 ready / complete */
+  window.__finalState = { ready: false, complete: false, safeToOfferTransition: false };
+  window.__finalStage = function () { return stage; };
+  /* 验收用：直接问壳层"待会儿会加载哪个地址"，不用真等到进挑战 */
+  window.__finalMiniUrl = function () { return miniUrl(); };
+  window.__finalRoom = function () { return roomCode; };
+
+  function say(text) { if (N) { N.textContent = text; N.hidden = false; } }
+
+  /* 大地图真的能操作了才算 ready。
+     注意不能只听 iframe 的 load：那个事件来的时候 25 MB 资产还在解码，
+     __meadow.hero 都还没挂上，预检会误判"可玩"。这里等到
+     ①世界的把手挂好 ②启动遮罩已经淡出 两条都满足。 */
+  function worldPlayable() {
+    try {
+      var w = W.contentWindow;
+      if (!w || !w.__meadow || !w.__meadow.hero) return false;
+      if (!w.__meadow.heroPos) return false;
+      var boot = w.document.getElementById('boot');
+      return !boot || boot.classList.contains('off');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  W.addEventListener('load', function () {
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries += 1;
+      if (worldPlayable()) {
+        clearInterval(timer);
+        window.__finalState.ready = true;
+      } else if (tries > 400) {          // 约 80 秒还不成就别再等，交给上层的重试
+        clearInterval(timer);
+      }
+    }, 200);
+  });
+
+  function backToWorld(reason, won) {
+    stage = 'WORLD';
+    M.hidden = true;
+    M.removeAttribute('src');      // 下次进挑战重新加载，不复用旧局
+    miniLoaded = false;
+    W.hidden = false;
+    try {
+      if (won) {
+        /* 通关：不重置瓶盖、不把玩家送回起点，只把目标改成"已完成" */
+        if (W.contentWindow.__finalWon) W.contentWindow.__finalWon();
+      } else if (W.contentWindow.__finalReturn) {
+        W.contentWindow.__finalReturn();
+      }
+      if (W.contentWindow.__finalPause) W.contentWindow.__finalPause(false);
+    } catch (_) {}
+    say(reason);
+  }
+
+  addEventListener('message', function (e) {
+    /* —— 大地图：玩家在传送门口按了确认键，本机才进入挑战 —— */
+    if (e.source === W.contentWindow && e.data && e.data.type === 'FINAL_PORTAL' && stage === 'WORLD') {
+      stage = 'MINI';
+      try { if (W.contentWindow.__finalPause) W.contentWindow.__finalPause(true); } catch (_) {}
+      W.hidden = true;
+      if (!miniLoaded) {
+        miniLoaded = true;
+        M.src = miniUrl();         // 102 MB，第一次进入才拉
+      }
+      M.hidden = false;
+      say('已进入最后的嗡鸣 · 按原游戏界面开始挑战');
+      try { parent.postMessage({ type: 'final:stage', stage: 'MINI' }, '*'); } catch (_) {}
+      return;
+    }
+
+    if (e.source !== M.contentWindow || stage !== 'MINI') return;
+
+    if (e.data && e.data.type === 'FINAL_FAIL') {
+      backToWorld('挑战失败 · 回到大地图，重新收集两枚瓶盖');
+      return;
+    }
+    if (e.data && e.data.type === 'FINAL_WON') {
+      /* 通关后不再停在结算页：把动画留给结算卡看一眼，然后回到大地图。
+         回大世界走 __finalWon（保留瓶盖与位置），不是失败用的 __finalReturn。 */
+      window.__finalState.complete = true;
+      window.__finalState.safeToOfferTransition = true;
+      say('终局通关 · 正在返回大地图…');
+      try { parent.postMessage({ type: 'final:complete' }, '*'); } catch (_) {}
+      if (!wonTimer) {
+        wonTimer = setTimeout(function () {
+          wonTimer = 0;
+          backToWorld('终局通关 · 已回到大地图，可以继续飞', true);
+        }, WON_HOLD_MS);
+      }
+    }
+  });
+})();
+</script>
+</body>
+</html>
