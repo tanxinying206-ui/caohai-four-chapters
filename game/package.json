@@ -1,0 +1,14 @@
+{
+  "name": "caohai-four",
+  "version": "0.1.0",
+  "private": true,
+  "description": "草海四章：四英雄小地图 + 共享终局的网页总入口与房间服务",
+  "scripts": {
+    "start": "node server/server.js",
+    "verify": "node tests/verify-sha.mjs",
+    "test": "node --test tests/api.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

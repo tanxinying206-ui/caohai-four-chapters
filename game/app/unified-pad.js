@@ -145,6 +145,10 @@
     for (var j = 0; j < 4; j++) prevB[j] = st.b[j];
 
     /* 3. 自动回正：摇杆回中一段时间后，把镜头慢慢拉回蜜蜂正后方 */
+    /* 终局大地图自己按「只有真的往前飞才回正」（和蜜蜂小图同一套判据），
+       这里不再叠一层"回中就回正" —— 那会把横移完的镜头硬拽到侧面，
+       手感和三张小图就对不上了。 */
+    if (MAP === 'final') return;
     var centered = Math.abs(st.x) < 0.12 && Math.abs(st.y) < 0.12 && !st.sk && !st.b[2] && !st.b[3];
     if (!centered) { idleSince = 0; return; }
     if (!idleSince) { idleSince = tNow; return; }

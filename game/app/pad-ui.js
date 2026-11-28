@@ -39,18 +39,18 @@ const PROFILES = {
   /* —— keys 模式：slot 对应具体键码 —— */
   beetle: {
     mode: 'keys',
-    labels: ['起飞', '降', '瞄准', '加速'],
+    labels: ['起飞', '降', '交互', '加速'],
     codes: ['Space', 'KeyQ', 'KeyF', 'ShiftLeft']
   },
   beetlefly: {
     mode: 'keys',
-    labels: ['升高', '降低', '视角', '加速'],
+    labels: ['升高', '降低', '交互', '加速'],
     codes: ['KeyE', 'KeyQ', 'KeyF', 'ShiftLeft']
   },
   mini: {
     mode: 'keys',
-    labels: ['跳', '技能', '换人', ''],
-    codes: ['Space', 'KeyF', 'KeyQ', null]
+    labels: ['跳', '技能', '交互', '换人'],
+    codes: ['Space', 'KeyR', 'KeyF', 'KeyQ']
   }
 };
 
@@ -328,7 +328,7 @@ export class PadUI {
     const win = this.getWin();
     if (!win) return;
     this.keyHeld.add(code);
-    try { win.dispatchEvent(makeKeyEvent(win, 'keydown', code)); } catch (_) {}
+    try { (win.document.body || win.document).dispatchEvent(makeKeyEvent(win, 'keydown', code)); } catch (_) {}
   }
 
   _afterRelease(slot) {
@@ -343,7 +343,7 @@ export class PadUI {
       this.keyHeld.delete(code);
       const win = this.getWin();
       if (!win) return;
-      try { win.dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
+      try { (win.document.body || win.document).dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
     };
     if (wait <= 0) fire();
     else this.pendingUp.set(slot, setTimeout(fire, wait));
@@ -395,12 +395,12 @@ export class PadUI {
     for (const code of Array.from(this.dirHeld)) {
       if (want.has(code)) continue;
       this.dirHeld.delete(code);
-      try { win.dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
+      try { (win.document.body || win.document).dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
     }
     for (const code of want) {
       if (this.dirHeld.has(code)) continue;
       this.dirHeld.add(code);
-      try { win.dispatchEvent(makeKeyEvent(win, 'keydown', code)); } catch (_) {}
+      try { (win.document.body || win.document).dispatchEvent(makeKeyEvent(win, 'keydown', code)); } catch (_) {}
     }
   }
 
@@ -429,10 +429,10 @@ export class PadUI {
     if (win) {
       /* keys 模式：抬起所有按着的键 */
       for (const code of Array.from(this.keyHeld)) {
-        try { win.dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
+        try { (win.document.body || win.document).dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
       }
       for (const code of Array.from(this.dirHeld)) {
-        try { win.dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
+        try { (win.document.body || win.document).dispatchEvent(makeKeyEvent(win, 'keyup', code)); } catch (_) {}
       }
       /* pad 模式：写一次全零，别把摇杆留在推满状态 */
       if (this.profile.mode === 'pad' && win.__PAD) {

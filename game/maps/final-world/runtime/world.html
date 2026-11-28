@@ -11643,6 +11643,7 @@ const Survival = (function () {
     fade.style.opacity = '1';
     setTimeout(() => {
       heroPos.set(SAFE.x, terrainH(SAFE.x, SAFE.z) + flyAlt, SAFE.z);
+      if (typeof heroVel !== 'undefined') heroVel.set(0, 0, 0);   // 重生别带着上一条命的速度
       resetSpawnCamera();
       hp = MAX_HP;
       knock.set(0, 0, 0);
@@ -11674,7 +11675,8 @@ const Survival = (function () {
     if (knock.lengthSq() > 1e-4) {
       heroPos.x += knock.x * dt;
       heroPos.z += knock.z * dt;
-      heroPos.y = terrainH(heroPos.x, heroPos.z) + flyAlt;
+      /* 高度不再跟着地形重算：现在是自由飞行，被撞一下不该把人从半空按回贴地 */
+      heroPos.y = Math.max(heroPos.y, terrainH(heroPos.x, heroPos.z) + 0.30);
       knock.multiplyScalar(Math.max(0, 1 - dt * 4.2));
     }
 
@@ -13588,6 +13590,7 @@ const camTarget = new THREE.Vector3(heroPos.x, heroPos.y + 0.12, heroPos.z);
 const pan = new THREE.Vector3(), tPan = new THREE.Vector3();
 const desired = new THREE.Vector3();
 const keys = Object.create(null);
+window.__meadow.keys = keys;      // 探针用：手动步进时直接改键位表，不用等真实键盘事件
 let GameFlow = null;
 let lastInput = performance.now();
 let dragMode = 0, lastX = 0, lastY = 0;
@@ -13898,16 +13901,30 @@ window.__meadow.joyConnect = joyConnect;
 })();
 
 /* ---------------- 飞行 ---------------- */
-/* 键鼠航向微调：A/D 不再让蜜蜂横着平移，而是把"飞行方向"相对镜头正前偏开一个
-   固定角，上限 ±KB_STEER。镜头（camState.yaw）完全不动，所以按 A/D 只会看到
-   蜜蜂自己往那边压过去，画面不会跟着甩。摇杆仍然走原来的横移，手感不变。 */
+/* 走位模型和三张蜜蜂小图（草海 p118 的 updateBee）保持一致：
+   · 摇杆 X = 横移、摇杆 Y = 前后（模拟量，推一半就半速）
+   · 键盘 A/D = 航向微调 ±30°，镜头一点都不动，蜜蜂自己歪过去
+   · 起步靠速度平滑做加速斜坡，松手靠阻尼滑一段 —— 不是即按即停
+   · 升 / 降按键才动，松手保持高度悬停，绝不自己吸附地形
+   只有尺度参数放大了：小图 24×18 m 用 1.95 m/s，这里 200 m 见方用 4.2 m/s，
+   时间常数（8.5 / 6 / 9 与平滑率）一个没改，手感才对得上。 */
+const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 const KB_STEER = Math.PI / 6;   // 30°：够修方向，又不会朝侧面跑
 let steerKbS = 0;               // 当前偏移（-1..1，平滑后）
-let heroRoll = 0;               // 转弯压身（原版这里是固定正弦摆动）
+let heroRoll = 0;               // 转弯压身
+const heroVel = new THREE.Vector3();   // 水平速度向量（x / z），惯性就靠它
+let heroFwdIn = 0;              // 这一帧的输入里"往前飞"占多少（-1..1），镜头回正要靠它
+const HERO = {
+  speed: 4.2,      // 巡航速度 m/s（按住加速 ×2.2）
+  boost: 2.2,
+  climb: 3.0,      // 升降速度 m/s（小图就是这个数）
+  minAlt: 0.16,    // 离地下限：贴着草尖滑，不会钻进土里
+  maxAlt: 9.0      // 离地上限
+};
+const _mv = new THREE.Vector3();
 function updateBee(dt, t) {
   const px0 = heroPos.x, pz0 = heroPos.z;
-  /* 键盘：W/S 前后；A/D 只改航向（下面 _kYaw），不再横移。
-     ix/iz 留给摇杆 —— 摇杆玩家的左右仍然是平移，手感不变。 */
+  /* 键盘：W/S 前后；A/D 只改航向（下面 _kYaw），不横移 */
   let ix = 0, iz = 0, kz = 0, steerKb = 0;
   if (keys.KeyW || keys.ArrowUp) kz += 1;
   if (keys.KeyS || keys.ArrowDown) kz -= 1;
@@ -13916,64 +13933,81 @@ function updateBee(dt, t) {
   /* 硬件摇杆：模拟量叠在按键上。超过 400ms 没收到数据就当掉线，输入归零 ——
      拔线时蜜蜂不会一直往前飞 */
   const joyLive = JOY.connected && (performance.now() - JOY.lastMs) < 400;
-  /* 摇杆 X 不再横移：走的是和 A/D 同一条"航向微调"通道，
-     推一半就是半个 30°，镜头一律不动 —— 键鼠和摇杆肌肉记忆一致。
-     摇杆 Y 仍是前进/后退（模拟量）。ix 保留但恒为 0，横移已交给航向。 */
-  let steerAnalog = 0;
-  if (joyLive) { steerAnalog = JOY.x; iz += JOY.y; }
-  if (keys.Space || keys.KeyE || (joyLive && JOY.b[0])) flyAltT += 3.0 * dt;
-  if (keys.KeyC || keys.KeyQ || (joyLive && JOY.b[1])) flyAltT -= 3.0 * dt;
-  flyAltT = clamp(flyAltT, 0.16, 9.0);
+  /* 摇杆左右就是横移，和蜜蜂小图同一套：推一半横着飘一半速度，镜头纹丝不动。
+     要改朝向用键盘 A/D，或者推完再往前飞 —— 机身会自己朝那边拧过去。 */
+  if (joyLive) { ix += JOY.x; iz += JOY.y; }
 
   const fwd = new THREE.Vector3(-Math.sin(camState.yaw), 0, -Math.cos(camState.yaw));
   const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
   /* 航向微调：目标方向 = 镜头正前 + steer×30°。镜头本身不动。
      符号必须是减：朝向角用 atan2(x, z) 定义，向右偏时角度是"减小"的，
      D(+1) 取加号会把机头推到左边去（这是首版在三张小图上踩过的坑）。 */
-  const steerIn = clamp(steerKb + steerAnalog, -1, 1);
+  const steerIn = clamp(steerKb, -1, 1);
   steerKbS += (steerIn - steerKbS) * (1 - Math.exp(-9 * dt));
   const _kYaw = camState.yaw + Math.PI - steerKbS * KB_STEER;
   const _kdir = new THREE.Vector3(Math.sin(_kYaw), 0, Math.cos(_kYaw));
-  const move = new THREE.Vector3()
+  _mv.set(0, 0, 0)
     .addScaledVector(fwd, iz)
     .addScaledVector(right, ix)
     .addScaledVector(_kdir, kz);
-  const mag = Math.min(1, move.length());          // 摇杆推一半 → 半速；键盘满推 → 满速
-  const boost = (keys.ShiftLeft || keys.ShiftRight || (joyLive && JOY.sk)) ? 2.2 : 1;
-  const speed = 4.2 * boost;
+  const mag = Math.min(1, _mv.length());          // 摇杆推一半 → 半速；键盘满推 → 满速
+  /* 前向分量：镜头回正的力度靠它 —— 往前飞才猛收，横飘/后退/悬停一律不动镜头，
+     判据和小图的 cam.fwdIn 完全一样。 */
+  const inLen = _mv.length();
+  heroFwdIn = inLen > 0.001 ? clamp((_mv.x * fwd.x + _mv.z * fwd.z) / inLen, -1, 1) : 0;
+  const boost = (keys.ShiftLeft || keys.ShiftRight || (joyLive && JOY.sk)) ? HERO.boost : 1;
+  const speed = HERO.speed * boost;
 
   if (mag > 0.001) {
     hotspot = null;
-    move.normalize();
-    const step = speed * mag * dt;
-    heroPos.x = clamp(heroPos.x + move.x * step, -106, 106);
-    heroPos.z = clamp(heroPos.z + move.z * step, -102, 102);
-    if (GameFlow && GameFlow.blockMovement) GameFlow.blockMovement(px0, pz0);
-    const target = Math.atan2(move.x, move.z);
-    let diff = ((target - heroFacing + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-    /* 转向跟手：dt*7 在低帧率机器上要 3 秒才转够 30°，按下去像没反应 */
-    heroFacing += diff * Math.min(1, dt * 12);
+    _mv.normalize().multiplyScalar(speed * mag);
+    /* 加速斜坡：8.5/s，约 0.12 s 到速；松手再按 6/s 刹住 —— 这就是"有重量"的来源 */
+    const k = 1 - Math.exp(-8.5 * dt);
+    heroVel.x += (_mv.x - heroVel.x) * k;
+    heroVel.z += (_mv.z - heroVel.z) * k;
+    const target = Math.atan2(_mv.x, _mv.z);
+    /* 转向跟手：原来的 dt*12 在低帧率机器上要 3 秒才转够 30°，按下去像没反应 */
+    heroFacing += angDiff(target, heroFacing) * Math.min(1, dt * 13);
     heroPitch += (0.40 - heroPitch) * Math.min(1, dt * 5);
   } else {
+    /* 悬停：速度慢慢刹住，不硬停 */
+    const damp = Math.exp(-6 * dt);
+    heroVel.x *= damp; heroVel.z *= damp;
     heroPitch += (0.02 - heroPitch) * Math.min(1, dt * 4);
     /* 悬停时按 A/D 也能先把机头"扭"过去：不起速度，但机身方向摆好，
        接着按 W 就朝那个角飞，不用先动起来再找方向。 */
     if (Math.abs(steerKbS) > 0.02) {
-      let d2 = ((_kYaw - heroFacing + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-      heroFacing += d2 * Math.min(1, dt * 4);
+      heroFacing += angDiff(_kYaw, heroFacing) * Math.min(1, dt * 4);
     }
   }
 
+  /* 垂直：和蜜蜂小图一字不差 —— flyAltT 是"目标离地高度"，按键加减，松手停住。
+     高度跟着地面走：翻坡自动被托上去、下谷自动跟着落，跨地形根本不用碰下降键
+     （上一版改成世界绝对高度积分，飞过去得一路按着降，手感反而离小图远了）。 */
+  if (keys.Space || keys.KeyE || (joyLive && JOY.b[0])) flyAltT += HERO.climb * dt;
+  if (keys.KeyC || keys.KeyQ || (joyLive && JOY.b[1])) flyAltT -= HERO.climb * dt;
+  flyAltT = clamp(flyAltT, HERO.minAlt, HERO.maxAlt);
+
+  /* 水平位移：x / z 分别落。撞边界或被农药区拦下时只丢那一轴，不会整个卡死 */
+  const nx = clamp(heroPos.x + heroVel.x * dt, -106, 106);
+  const nz = clamp(heroPos.z + heroVel.z * dt, -102, 102);
+  heroPos.x = nx; heroPos.z = nz;
+  if (GameFlow && GameFlow.blockMovement) GameFlow.blockMovement(px0, pz0);
+  if (heroPos.x !== nx) heroVel.x = 0;
+  if (heroPos.z !== nz) heroVel.z = 0;
+
+  /* 垂直：离地高度平滑逼近目标值（小图同款 3.0/s），落点由地面决定 */
   flyAlt += (flyAltT - flyAlt) * Math.min(1, dt * 3.0);
   const ground = terrainH(heroPos.x, heroPos.z);
   heroPos.y = ground + flyAlt;
 
   const hover = Math.sin(t * 5.1) * 0.020 + Math.sin(t * 8.7 + 1.1) * 0.010;
   bee.group.position.set(heroPos.x, heroPos.y + hover, heroPos.z);
-  /* 转弯压身：原来 rotation.z 是与运动无关的固定正弦，转弯时像平板滑过去。
-     现在由航向偏移驱动，按 D 往右压、按 A 往左压，保留一点轻微的呼吸摆动。 */
-  const _bankIn = Math.min(1, Math.hypot(move.x, move.z));
-  const _rollT = clamp(-steerKbS * 0.44 * _bankIn, -0.55, 0.55);
+  /* 转弯压身：横移（摇杆）和航向微调（A/D）都算进去 —— 只算 A/D 的话横着飘时
+     机身是"平板滑过去"的，一眼就看出来不像在飞 */
+  const lateral = heroVel.x * Math.cos(heroFacing) - heroVel.z * Math.sin(heroFacing);
+  const _bankIn = Math.min(1, Math.hypot(heroVel.x, heroVel.z) / HERO.speed);
+  const _rollT = clamp(-lateral * 0.16 - steerKbS * 0.44 * _bankIn, -0.55, 0.55);
   heroRoll += (_rollT - heroRoll) * Math.min(1, dt * 5);
   bee.group.rotation.set(heroPitch, heroFacing, heroRoll + Math.sin(t * 1.7) * 0.02);
 
@@ -13982,10 +14016,13 @@ function updateBee(dt, t) {
   bee.update(dt, t, spd, 0);
 
   beeShadow.position.set(heroPos.x, ground + 0.03, heroPos.z);
-  const sh = 0.45 + flyAlt * 0.10;
+  const alt = Math.max(0, heroPos.y - ground);
+  const sh = 0.45 + alt * 0.10;
   beeShadow.scale.setScalar(sh / 0.42 * 0.9);
-  beeShadow.material.opacity = 0.72 / (1 + flyAlt * 0.55);
+  beeShadow.material.opacity = 0.72 / (1 + alt * 0.55);
 }
+/* 探针用：无头环境只有 1~2 fps，验收时在一次求值里手动一帧帧推进 */
+window.__meadow.stepBee = updateBee;
 
 /* ---------------- 相机 ---------------- */
 const testV = new THREE.Vector3();
@@ -13994,6 +14031,7 @@ const _camBase = new THREE.Vector3().copy(camera.position);
 function resetSpawnCamera() {
   heroFacing = Math.PI;
   flyAlt = flyAltT = 0.62;
+  heroVel.set(0, 0, 0);            // 换点/出生都从静止开始，不继承上段飞行的惯性
   heroPos.y = terrainH(heroPos.x, heroPos.z) + flyAlt;
   bee.group.position.copy(heroPos);
   camBehindBee();
@@ -14019,6 +14057,19 @@ function updateCamera(dt, t) {
 
   if (performance.now() - lastInput > 9000 && !dragMode && !hotspot) {
     camState.tYaw += 0.014 * dt;
+  }
+
+  /* ------------------------------------------------------------
+     镜头自动收到蜂身后：和小图同一条判据 —— 只有「真的往前飞」才收。
+       往前飞 → 收得最快（这是绝大多数时间）
+       横着飘 / 后退 / 悬停 / 原地按 A·D → 一律锁死机位，只由鼠标拖拽改
+     原来这里是"只要回中就把镜头拉向 bee.facing 的反方向"，横移完松手
+     镜头会自己转到侧面去 —— 手感和三张小图完全对不上。
+     ------------------------------------------------------------ */
+  if (!dragMode && !hotspot && heroFwdIn > 0.25 && Math.abs(steerKbS) < 0.02) {
+    const fwdK = clamp(heroFwdIn, 0, 1);
+    const rate = 2.0 + 3.2 * fwdK;
+    camState.tYaw += angDiff(heroFacing + Math.PI, camState.tYaw) * Math.min(1, dt * rate);
   }
 
   if (hotspot) _want.set(hotspot.x, hotspot.y, hotspot.z);
@@ -14782,7 +14833,8 @@ GameFlow = (function () {
       const a = Math.atan2(vz, vx);
       heroPos.x = ZONE_VINE.cx + Math.cos(a) * (ZONE_VINE.rx + 10.1);
       heroPos.z = ZONE_VINE.cz + Math.sin(a) * (ZONE_VINE.rz + 8.1);
-      heroPos.y = terrainH(heroPos.x, heroPos.z) + flyAlt;
+      /* 只是被推回来，别把飞行高度一起改掉 */
+      heroPos.y = Math.max(heroPos.y, terrainH(heroPos.x, heroPos.z) + 0.30);
       blockPulse = 1;
       enableRoute();
     }
@@ -14836,6 +14888,7 @@ GameFlow = (function () {
   }
 
   heroPos.set(0, terrainH(0, 77) + flyAlt, 77);
+  heroVel.set(0, 0, 0);
   Survival.setSafe(0, 77);
   resetSpawnCamera();
   // 出生点四周的落枝，给入口留下荒败的环境叙事。
@@ -14873,7 +14926,7 @@ GameFlow = (function () {
   window.__finalReturn = () => {
  carried = 0; reachedPortal = false; portalPrompted = false; mustLeavePortal = false; carry.textContent = '携带瓶盖 0 / 2';
  caps.forEach((c,i)=>{c.collected=false; capBatch.S[i]=1; const m=new THREE.Matrix4(),p=new THREE.Vector3(),q=new THREE.Quaternion(),s=new THREE.Vector3(); for(const layer of capBatch.layers){layer.im.getMatrixAt(i,m);m.decompose(p,q,s);s.setScalar(1);m.compose(p,q,s);layer.im.setMatrixAt(i,m);layer.im.instanceMatrix.needsUpdate=true;} for(const im of capOutlines){im.getMatrixAt(i,m);m.decompose(p,q,s);s.setScalar(1);m.compose(p,q,s);im.setMatrixAt(i,m);im.instanceMatrix.needsUpdate=true;}});
- heroPos.set(0,terrainH(0,25)+flyAlt,25); Survival.setSafe(0,25); setObjective('重新收集两枚瓶盖，再进入传送门');
+ heroPos.set(0,terrainH(0,25)+flyAlt,25); heroVel.set(0,0,0); Survival.setSafe(0,25); setObjective('重新收集两枚瓶盖，再进入传送门');
 };
 /* 终局通关回到大地图：不再重置瓶盖、不把玩家送回起点。
    玩家本来就停在传送门口，解冻后直接接着飞；只收掉指路箭头和"按 F 进入"的提示。 */

@@ -11318,5 +11318,564 @@ window.__yjj.PostFX = PostFX;
 
 <script>window.__PAD_CONFIG={map:"bee"};</script>
 <script src="/app/unified-pad.js"></script>
+<!-- ============================================================
+     摇杆连接药丸 · __joyPill
+     ------------------------------------------------------------
+     这张图原本只认键盘 J 连摇杆（WASD 是键盘，玩家不会去猜）。
+     这里补一枚右下角按钮：点它 = 替玩家按一次 J，
+     原图的 joyConnect() 照原样跑，逻辑一行未改。
+     已连接时点击不再重复请求（Web Serial 每次都会弹选择框）。
+     手机 / 平板不显示（没有串口）。
+     调试：__joyPill.state() / __joyPill.tap()
+     ============================================================ -->
+<script>
+(function () {
+  'use strict';
+  if (window.__joyPill) return;
+
+  var asked = false;
+  var askedAt = 0;
+  var conn = false;
+  var pill = null, lab = null;
+
+  function mobileish() {
+    var coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    return coarse && navigator.maxTouchPoints > 0 && Math.min(innerWidth, innerHeight) < 600;
+  }
+  function hasSerial() { return 'serial' in navigator; }
+
+  /* 优先读原图自己暴露的状态（荒原拾遗有 window.__PADJOY） */
+  function nativeState() {
+    var j = window.__PADJOY;
+    if (j && typeof j.connected === 'boolean') return j.connected;
+    return null;
+  }
+
+  function tap() {
+    if (!hasSerial()) { ui('此浏览器没有 Web Serial'); return false; }
+    if (conn) return false;
+    var ev;
+    try {
+      ev = new KeyboardEvent('keydown', {
+        code: 'KeyJ', key: 'j', keyCode: 74, which: 74,
+        bubbles: true, cancelable: true, composed: true
+      });
+    } catch (e) {
+      ev = document.createEvent('Event');
+      ev.initEvent('keydown', true, true);
+      ev.code = 'KeyJ';
+    }
+    (document.body || document).dispatchEvent(ev);
+    asked = true;
+    askedAt = performance.now();
+    ui();
+    return true;
+  }
+
+  function place() {
+    if (!pill) return;
+    /* 右下角如果被整列说明面板（荒原拾遗的 #keys 从 top:47 一路到底）占着，
+       就改坐左下角，别把药丸顶到屏幕中间 */
+    var k = document.getElementById('keys');
+    if (k) {
+      var r = k.getBoundingClientRect();
+      var need = r.height > 0 ? (innerHeight - r.top + 12) : 0;
+      if (need > 200) {
+        pill.style.left = '22px';
+        pill.style.right = 'auto';
+        pill.style.bottom = '22px';
+        return;
+      }
+      pill.style.left = 'auto';
+      pill.style.right = '22px';
+      pill.style.bottom = Math.max(22, need) + 'px';
+      return;
+    }
+    pill.style.left = 'auto';
+    pill.style.right = '22px';
+    pill.style.bottom = '22px';
+  }
+
+  function ui(forceErr) {
+    if (!pill) return;
+    pill.classList.toggle('on', conn);
+    pill.classList.toggle('err', !!forceErr);
+    if (lab) {
+      if (forceErr) lab.textContent = forceErr;
+      else if (conn) lab.textContent = '已连接';
+      else if (asked) lab.textContent = '连接中…';
+      else lab.textContent = '点击连接';
+    }
+  }
+
+  /* ---------------- 样式 ---------------- */
+  function style() {
+    var st = document.createElement('style');
+    st.textContent = [
+      '#joyPill{position:fixed;right:22px;bottom:22px;z-index:2147483000;',
+      'display:flex;align-items:center;gap:9px;padding:9px 15px 9px 12px;border-radius:999px;',
+      'background:rgba(7,24,24,.62);border:1px solid rgba(150,214,192,.24);',
+      'box-shadow:0 6px 20px rgba(0,10,10,.32);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);',
+      'color:#CFE9DC;font:13px/1.15 system-ui,-apple-system,"Noto Sans SC",sans-serif;',
+      'letter-spacing:.06em;white-space:nowrap;cursor:pointer;user-select:none;',
+      'transition:background .2s,border-color .2s}',
+      '#joyPill:hover{background:rgba(12,40,38,.8);border-color:rgba(150,214,192,.44)}',
+      '#joyPill .d{width:7px;height:7px;border-radius:50%;background:#4E6B62;',
+      'box-shadow:0 0 0 3px rgba(120,180,160,.1);transition:.25s}',
+      '#joyPill.on .d{background:#63E1B4;box-shadow:0 0 10px #63E1B4}',
+      '#joyPill.err .d{background:#E8774F;box-shadow:0 0 8px rgba(232,119,79,.7)}',
+      '#joyPill b{font-weight:600}#joyPill small{opacity:.5;font-size:11px}'
+    ].join('');
+    document.head.appendChild(st);
+  }
+
+  function mount() {
+    style();
+    pill = document.createElement('div');
+    pill.id = 'joyPill';
+    pill.innerHTML = '<i class="d"></i><b>摇杆</b><small>点击连接</small>';
+    lab = pill.querySelector('small');
+    pill.addEventListener('pointerdown', function (e) {
+      e.stopPropagation();
+      e.preventDefault();
+      tap();
+    });
+    (document.body || document.documentElement).appendChild(pill);
+    place();
+    ui();
+  }
+
+  /* ---------------- 状态轮询 ---------------- */
+  function poll() {
+    var n = nativeState();
+    if (n !== null) {
+      conn = n;
+      if (conn) asked = true;
+      ui();
+      return;
+    }
+    if (!asked) { ui(); return; }
+    if (!hasSerial()) { ui('此浏览器没有 Web Serial'); return; }
+    try {
+      navigator.serial.getPorts().then(function (list) {
+        conn = list.length > 0;
+        if (conn) { asked = true; ui(); }
+        else if (performance.now() - askedAt > 3000) { asked = false; ui(); }
+      }).catch(function () { ui(); });
+    } catch (e) { ui(); }
+  }
+
+  if (hasSerial() && !mobileish()) {
+    if (document.body) mount();
+    else window.addEventListener('DOMContentLoaded', mount);
+    setInterval(poll, 900);
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+  }
+
+  window.__joyPill = {
+    tap: tap,
+    state: function () { return { asked: asked, connected: conn, mobile: mobileish(), serial: hasSerial() }; }
+  };
+})();
+</script>
+<!-- __joyAct:BEGIN ============================================
+     实体摇杆 · 交互键 / 合成台 · __joyAct
+     ------------------------------------------------------------
+     SW3 在原图里是「镜头回正」，交互（采粉/拾取）挂在键盘 F 上；
+     合成台要按空格打开、打开后用方向键玩 2048 —— 摇杆都没有。
+
+     本层只改原图读到的东西，不动它自己的逻辑：
+       · JOY.b[2] 对原图恒为 0（不再 camBehindBee）
+       · SW3 按下 → 台子旁派发 Space，其余地方派发 KeyF
+       · 合成台打开时：JOY.x/y/b 对原图归零（蜜蜂不飞），
+         摇杆方向 → 方向键，SW3 → Escape
+       · SW3 按住 0.9s → 镜头回正（原功能挪到长按）
+
+     调试：__joyAct.state() / __joyAct.press() / __joyAct.release()
+     =========================================================== -->
+<script>
+(function () {
+  'use strict';
+  if (window.__joyAct) return;
+
+  var HOLD_MS = 900;         /* 按住多久算「要回正镜头」 */
+  var TURN_RATE = 4.0;       /* 回正收敛速度（1/秒） */
+  var DIR_DEAD = 0.42;       /* 合成台里方向死区 */
+  var DIR_REPEAT = 190;      /* 按住方向时连续滑动的间隔（ms） */
+  var SW4_BOOST = false;   /* true：SW4 = 加速 + 回正（熊蜂）；false：SW4 仍是环境互动 */
+
+  var JOY = null, cam = null, bee = null;
+  var rawB = null, shadow = null;
+  var rawX = 0, rawY = 0;
+  var b2v = 0, prevB2 = 0, downAt = 0, recenter = false;
+  var prevB3 = 0;
+  var lastDir = '', lastDirAt = 0;
+  var ready = false, lastT = 0;
+
+  var ARROW = {
+    ArrowUp:    { k: 'ArrowUp',    kc: 38 },
+    ArrowDown:  { k: 'ArrowDown',  kc: 40 },
+    ArrowLeft:  { k: 'ArrowLeft',  kc: 37 },
+    ArrowRight: { k: 'ArrowRight', kc: 39 }
+  };
+
+  /* 手机触屏手柄在用时，它自己会派发键，这里别重复发 */
+  function padBusy() { return !!(window.__PAD && window.__PAD.active); }
+
+  /* 荒原拾遗的合成台状态（其它两张图没有 QUEST，一律视为 false） */
+  function quest() {
+    var h = window.__yjj;
+    return (h && h.QUEST) || null;
+  }
+  function crafting() {
+    var q = quest();
+    return !!(q && q.playing);
+  }
+  function nearSite() {
+    var q = quest();
+    return !!(q && q.nearSite);
+  }
+
+  /* 影子数组：合成台打开时全部归零；否则索引 2 恒 0、其余透传 */
+  function makeShadow() {
+    var s = [];
+    var mk = function (i) {
+      Object.defineProperty(s, i, {
+        configurable: true, enumerable: true,
+        get: function () {
+          if (crafting()) return 0;
+          if (i === 2) return 0;
+          if (i === 3 && SW4_BOOST) return 0;   /* 加速模式：原图别再 doInteract */
+          return rawB[i] | 0;
+        },
+        set: function (v) {
+          if (i === 2) b2v = v ? 1 : 0;
+          else rawB[i] = v ? 1 : 0;
+        }
+      });
+    };
+    for (var i = 0; i < 4; i++) mk(i);
+    /* 不必再定义 length：四个索引定义完 length 已是 4，
+       而数组 length 是 configurable:false，再 defineProperty 会抛错。 */
+    return s;
+  }
+
+  /* x / y：合成台打开时对原图返回 0，真实值留在 rawX / rawY */
+  function hookXY() {
+    if (JOY.__joyActXY) return true;
+    rawX = +JOY.x || 0;
+    rawY = +JOY.y || 0;
+    try {
+      Object.defineProperty(JOY, 'x', {
+        configurable: true, enumerable: true,
+        get: function () { return crafting() ? 0 : rawX; },
+        set: function (v) { rawX = +v || 0; }
+      });
+      Object.defineProperty(JOY, 'y', {
+        configurable: true, enumerable: true,
+        get: function () { return crafting() ? 0 : rawY; },
+        set: function (v) { rawY = +v || 0; }
+      });
+      JOY.__joyActXY = true;
+    } catch (e) { return false; }
+    return true;
+  }
+
+  function hook() {
+    /* 三张图挂的把手名字不同，且互为别名 */
+    var cands = [window.__xty, window.__zxc, window.__yjj, window.__wld];
+    for (var i = 0; i < cands.length; i++) {
+      var h = cands[i];
+      if (h && h.JOY && h.cam && h.bee) { JOY = h.JOY; cam = h.cam; bee = h.bee; break; }
+    }
+    /* 荒原拾遗的 JOY 单独挂成 __PADJOY */
+    if (!JOY && window.__PADJOY) {
+      var y = window.__yjj;
+      if (y && y.cam && y.bee) { JOY = window.__PADJOY; cam = y.cam; bee = y.bee; }
+    }
+    if (!JOY) return false;
+    if (JOY.__joyAct) { ready = true; return true; }
+
+    rawB = JOY.b || [0, 0, 0, 0];
+    b2v = rawB[2] ? 1 : 0;
+    shadow = makeShadow();
+    try {
+      Object.defineProperty(JOY, 'b', {
+        configurable: true,
+        get: function () { return shadow; },
+        /* 原图每收到一帧都会整体换一个新数组进来，这里接住并重建影子 */
+        set: function (v) {
+          rawB = v || [0, 0, 0, 0];
+          b2v = rawB[2] ? 1 : 0;
+          shadow = makeShadow();
+        }
+      });
+    } catch (e) { return false; }
+    hookXY();
+
+    JOY.__joyAct = true;
+    ready = true;
+    return true;
+  }
+
+  function key(type, code, k, kc) {
+    var ev;
+    try {
+      ev = new KeyboardEvent(type, {
+        code: code, key: k, keyCode: kc || 0, which: kc || 0,
+        bubbles: true, cancelable: true, composed: true
+      });
+    } catch (e) { return; }
+    /* 必须派到 body：派到 window 时原图的冒泡监听会先跑，拦截层永远晚一步 */
+    (document.body || document).dispatchEvent(ev);
+  }
+
+  /* 一次完整按键：按下即抬起，与原图「按一下」的语义一致 */
+  function tapCode(code, k, kc) {
+    key('keydown', code, k, kc);
+    key('keyup', code, k, kc);
+  }
+
+  /* 合成台里：摇杆方向 → 方向键（一次推到底滑一格，按住连续滑） */
+  function drivePad(now) {
+    var code = '';
+    if (Math.sqrt(rawX * rawX + rawY * rawY) > DIR_DEAD) {
+      if (Math.abs(rawX) > Math.abs(rawY)) code = rawX < 0 ? 'ArrowLeft' : 'ArrowRight';
+      else code = rawY < 0 ? 'ArrowDown' : 'ArrowUp';
+    }
+    if (!code) { lastDir = ''; return; }
+    if (code === lastDir && (now - lastDirAt) < DIR_REPEAT) return;
+    lastDir = code;
+    lastDirAt = now;
+    var m = ARROW[code];
+    tapCode(code, m.k, m.kc);
+  }
+
+  function tick() {
+    requestAnimationFrame(tick);
+    if (!ready && !hook()) return;
+    if (!JOY) return;
+
+    var now = performance.now();
+    var dt = lastT ? Math.min(0.10, (now - lastT) / 1000) : 0.016;
+    lastT = now;
+
+    /* ---------- 合成台打开：方向键玩 2048，SW3 退出 ---------- */
+    if (crafting()) {
+      if (SW4_BOOST && prevB3) { key('keyup', 'ShiftLeft', 'Shift', 16); prevB3 = 0; }
+      if (b2v && !prevB2 && !padBusy()) tapCode('Escape', 'Escape', 27);
+      if (!padBusy()) drivePad(now);
+      prevB2 = b2v;
+      downAt = 0;
+      recenter = false;
+      return;
+    }
+    lastDir = '';
+
+    /* ---------- 常规：SW3 = 交互（台子旁派发空格，其它地方派发 F） ---------- */
+    if (b2v && !prevB2) {
+      downAt = now;
+      recenter = false;
+      if (!padBusy()) {
+        if (nearSite()) tapCode('Space', ' ', 32);
+        else tapCode('KeyF', 'f', 70);
+      }
+    } else if (b2v && prevB2 && downAt && !recenter && (now - downAt) > HOLD_MS) {
+      /* 一直按着 → 开始回正镜头（台子旁除外，那里长按没意义） */
+      if (!nearSite()) recenter = true;
+    }
+    if (!b2v) { downAt = 0; recenter = false; }
+
+    /* 回正：把镜头慢慢拉回蜜蜂正后方（原 SW3 的功能） */
+    if (recenter && cam && bee && typeof cam.tYaw === 'number') {
+      var want = bee.facing + Math.PI;
+      var d = Math.atan2(Math.sin(want - cam.tYaw), Math.cos(want - cam.tYaw));
+      if (Math.abs(d) > 0.008) cam.tYaw += d * (1 - Math.exp(-TURN_RATE * dt));
+    }
+
+    prevB2 = b2v;
+
+    /* ---------- SW4：加速 + 回正（熊蜂专属） ---------- */
+    if (SW4_BOOST) {
+      var b3 = rawB[3] ? 1 : 0;
+      if (b3 && !prevB3) {
+        if (!padBusy()) {
+          tapCode('KeyR', 'r', 82);                    /* 回正镜头（原图 KeyR = camBehindBee） */
+          key('keydown', 'ShiftLeft', 'Shift', 16);    /* 按住加速 */
+        }
+      } else if (!b3 && prevB3) {
+        key('keyup', 'ShiftLeft', 'Shift', 16);
+      }
+      prevB3 = b3;
+    }
+  }
+
+  window.__joyAct = {
+    get ready() { return ready; },
+    state: function () {
+      return { ready: ready, b2: b2v, b3: rawB[3] ? 1 : 0, boost: SW4_BOOST,
+               recenter: recenter, pad: padBusy(),
+               crafting: crafting(), nearSite: nearSite(),
+               x: +rawX.toFixed(2), y: +rawY.toFixed(2), dir: lastDir,
+               yaw: cam ? +cam.tYaw.toFixed(2) : null };
+    },
+    press: function () { b2v = 1; },
+    release: function () { b2v = 0; }
+  };
+
+  requestAnimationFrame(tick);
+})();
+</script>
+<!-- __joyAct:END ============================================== -->
+<!-- ============================================================
+     选项菜单 · __padMenu
+     原图里「一排按钮等你点」的地方（结算面板、答题选项、跳过试飞…）
+     只能鼠标点。摇杆没有指针，所以补一层：
+       摇杆左右 / 上下 → 在可见选项之间挪高亮
+       交互键（SW3 → KeyF）→ 点当前高亮项（与鼠标点击同一通路）
+     面板不在时完全不介入。
+     ============================================================ -->
+<script>
+(function () {
+  if (window.__padMenu) return;
+
+  var OPTS = "#discoveryOptions button, #qClose";
+  var DEAD = 0.38;      /* 死区：推过这个比例才算一次移动 */
+  var REPEAT = 240;     /* 按住时连续挪动的间隔（ms） */
+  var CONFIRM = ['KeyF', 'Enter', 'NumpadEnter'];
+
+  var idx = 0, lastMove = 0, wasActive = false, lastSig = '', armed = false;
+  var lastX = 0, lastDir = 0, lastNow = 0, ticks = 0;
+
+  /* ---------- 摇杆读数：金龟子走 __hwjoy，三张蜜蜂图走 __PADJOY ---------- */
+  function joyX() {
+    if (window.__hwjoy && window.__hwjoy.state) { var s = window.__hwjoy.state(); return +s.x || 0; }
+    if (window.__PADJOY) return +window.__PADJOY.x || 0;
+    return 0;
+  }
+  function joyY() {
+    if (window.__hwjoy && window.__hwjoy.state) { var s = window.__hwjoy.state(); return +s.y || 0; }
+    if (window.__PADJOY) return +window.__PADJOY.y || 0;
+    return 0;
+  }
+
+  /* ---------- 哪些按钮算「现在能点的选项」 ---------- */
+  function visible(el) {
+    if (!el || el.disabled) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    for (var p = el; p && p !== document.documentElement; p = p.parentElement) {
+      var s = getComputedStyle(p);
+      if (s.display === 'none' || s.visibility === 'hidden') return false;
+      if (parseFloat(s.opacity) < 0.15) return false;      /* #win 是靠 opacity:0 藏起来的 */
+      if (p.getAttribute && p.getAttribute('aria-hidden') === 'true') return false;
+    }
+    return true;
+  }
+
+  function options() {
+    var all = document.querySelectorAll(OPTS), out = [], i;
+    for (i = 0; i < all.length; i++) if (visible(all[i])) out.push(all[i]);
+    return out;
+  }
+
+  function mark(list) {
+    for (var i = 0; i < list.length; i++) {
+      var on = i === idx;
+      if (on) {
+        list[i].classList.add('padSel');
+        list[i].style.outline = '3px solid #f0c987';
+        list[i].style.outlineOffset = '2px';
+      } else if (list[i].classList.contains('padSel')) {
+        list[i].classList.remove('padSel');
+        list[i].style.outline = '';
+        list[i].style.outlineOffset = '';
+      }
+    }
+  }
+
+  function clearMark() {
+    var all = document.querySelectorAll('.padSel');
+    for (var i = 0; i < all.length; i++) {
+      all[i].classList.remove('padSel');
+      all[i].style.outline = '';
+      all[i].style.outlineOffset = '';
+    }
+  }
+
+  /* ---------- 每一拍：挪高亮 ----------
+     rAF 在后台标签页 / 无头浏览器里会被压到几乎不跑，所以再挂一个定时器兜底。
+     两边都会调，靠 lastMove 去重，不会一次推变成两格。 */
+  function tick(now) {
+    now = now || performance.now();
+    ticks++;
+    var list = options();
+
+    if (!list.length) {
+      if (wasActive) { clearMark(); wasActive = false; idx = 0; lastSig = ''; }
+      return;
+    }
+
+    /* 选项集合变了（答题换题、面板重建）→ 重新从第一个开始 */
+    var sig = list.length + '|' + list.map(function (e) { return e.textContent.trim(); }).join('|');
+    if (sig !== lastSig) { lastSig = sig; idx = Math.min(idx, list.length - 1); }
+    if (!wasActive) { wasActive = true; idx = 0; armed = false; lastMove = 0; }
+    if (idx >= list.length) idx = list.length - 1;
+
+    var x = joyX(), y = joyY(), dir = 0;
+    if (Math.abs(x) > DEAD) dir = x > 0 ? 1 : -1;
+    else if (Math.abs(y) > DEAD) dir = y > 0 ? 1 : -1;   /* 竖排的一组也能用 */
+
+    /* 一次推杆只挪一格：必须回中再推才会再动。
+       菜单里连发很讨厌（两个选项会来回跳），所以不做按住连发。 */
+    if (dir) {
+      if (!armed) {
+        idx = (idx + dir + list.length) % list.length;
+        armed = true;
+        lastMove = now;
+      }
+    } else {
+      armed = false;
+    }
+    lastX = x; lastDir = dir; lastNow = now;
+
+    mark(list);
+  }
+
+  /* ---------- 交互键：点当前高亮项 ---------- */
+  document.addEventListener('keydown', function (e) {
+    if (CONFIRM.indexOf(e.code) < 0) return;
+    var list = options();
+    if (!list.length) return;
+    if (idx >= list.length) idx = 0;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    try { list[idx].click(); } catch (_) {}
+  }, true);
+
+  function loop() { requestAnimationFrame(loop); tick(performance.now()); }
+  loop();
+  setInterval(function () { tick(performance.now()); }, 130);
+
+  window.__padMenu = {
+    state: function () {
+      var list = options();
+      return {
+        count: list.length,
+        idx: idx,
+        labels: list.map(function (e) { return e.textContent.trim(); }),
+        focus: list[idx] ? list[idx].textContent.trim() : null,
+        opts: OPTS,
+        x: +lastX.toFixed(2), dir: lastDir, ticks: ticks,
+      };
+    },
+    next: function (d) { var l = options(); if (l.length) { idx = (idx + (d || 1) + l.length) % l.length; mark(l); } return idx; },
+    click: function () { var l = options(); if (l.length) { l[Math.min(idx, l.length - 1)].click(); } }
+  };
+})();
+</script>
+<!-- ====================== __padMenu END ====================== -->
 </body>
 </html>

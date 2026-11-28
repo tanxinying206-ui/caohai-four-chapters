@@ -6688,5 +6688,685 @@ step('合并实例批次…', () => { mergeInstancedBatches(); });
 nextStep();
 
 </script>
+
+
+
+
+
+
+
+
+
+<!-- ============================================================
+     硬件摇杆 · YWRobot X1K4（Web Serial 直连）
+     ------------------------------------------------------------
+     协议与四张蜜蜂图、终局大地图完全一致（115200 8N1，每约 16ms 一行）：
+       x,y,seq,sk,b1,b2,b3,b4
+       x / y 属于 -1000..1000，右 / 上为正；seq 递增；sk 摇杆按下；b1..b4 四个键
+
+     金龟子 · 花园弹射 没有 __PAD 适配层，所以不碰原图逻辑：把摇杆折算成本图已有的键码，
+     按下派发 keydown、松开派发 keyup，等价于有人在按键盘。
+     /* 摇杆 Y → W S（前后）
+          摇杆 X → 直接拧镜头 yaw（转向，松手停在新方向；替代原来的 A/D 平移）
+          摇杆按下 sk → 加速（Shift）
+          SW1 → 升 / 起飞（空格）   SW2 → 降（Q）
+          SW3 → 瞄准 / 点灯（F）    SW4 → 瞄准时发射 / 平时加速 */
+
+     调试：__hwjoy.feed("0,0,1,0,0,0,0,0") / __hwjoy.state()
+     ============================================================ -->
+<script>
+(function () {
+  'use strict';
+  if (window.__hwjoy) return;
+
+  /* 这张图的键位表：把「1 摇杆 + 4 键」翻译成本图已经在用的键码 */
+  var TABLE = {
+    name: 'beetle',
+    /* 摇杆：上 下 = 前后。左右不开 A/D 平移，改成沿 x 轴拧镜头 yaw（turnX），
+       这样松手后朝向停在新方向上，不会弹回初始方向 */
+    stick: ['KeyW', 'KeyS', 'KeyA', 'KeyD'],
+    turnX: true,                          /* 左/右 = 转向（直接改 cam.yaw） */
+    turnRate: 2.2,                        /* 满推每秒转多少弧度，约 2.9 秒一圈 */
+    turnDead: 0.14,                       /* 转向死区，比按键阈值小，手感更跟手 */
+    sk: 'ShiftLeft',                      /* 摇杆按下 = 加速 */
+    /* SW1 升/起飞（空格：飞行段也认空格） · SW2 降 · SW3 瞄准/点灯
+       SW4：瞄准时发射（FIRE 由 __aimPad 处理）· 其余模式回落到加速 */
+    btn: ['Space', 'KeyQ', 'KeyF', 'FIRE']
+  };
+
+  var TH = 0.38;          /* 摇杆折算成方向键的阈值，与手机手柄一致 */
+  var LIVE_MS = 400;      /* 超过这么久没收到数据就当掉线，输入归零 */
+
+  var JOY = {
+    x: 0, y: 0, sk: 0, b: [0, 0, 0, 0],
+    seq: -1, lastMs: 0, frames: 0,
+    connected: false, ever: false, err: '', port: null
+  };
+
+  /* ---------------- 合成键盘 ---------------- */
+  var held = Object.create(null);
+  /* 原图真正收进 GAME.keys 的键。像 F（按下即被吃掉、不记账）这种不能参与
+     下面的"原图清空了按键表"校验，否则每帧都当成被清掉、反复重发 keydown */
+  var seen = Object.create(null);
+  var KEYCH = { Space: ' ', ShiftLeft: 'Shift' };
+  function keyVal(code) {
+    return KEYCH[code] || (code.indexOf('Key') === 0 ? code.slice(3).toLowerCase() : code);
+  }
+  function fire(type, code) {
+    var ev;
+    try {
+      ev = new KeyboardEvent(type, {
+        code: code, key: keyVal(code),
+        keyCode: code === 'Space' ? 32 : 0, which: code === 'Space' ? 32 : 0,
+        bubbles: true, cancelable: true, composed: true
+      });
+    } catch (e) {
+      ev = document.createEvent('Event');
+      ev.initEvent(type, true, true);
+      ev.code = code;
+    }
+    /* 派到 body 而不是 window：window 上的捕获监听才能抢在原图前面拦掉按键 */
+    (document.body || document).dispatchEvent(ev);
+  }
+  function releaseAll() {
+    for (var c in held) { delete held[c]; fire('keyup', c); }
+  }
+
+  function live() { return JOY.connected && (performance.now() - JOY.lastMs) < LIVE_MS; }
+
+  function wanted() {
+    var out = [];
+    if (!live()) return out;
+    if (JOY.y > TH) out.push(TABLE.stick[0]);
+    if (JOY.y < -TH) out.push(TABLE.stick[1]);
+    /* turnX 的图：左右不再当成 A/D 平移，改由 steer() 拧镜头 yaw */
+    if (!TABLE.turnX) {
+      if (JOY.x < -TH) out.push(TABLE.stick[2]);
+      if (JOY.x > TH) out.push(TABLE.stick[3]);
+    }
+    if (JOY.sk && TABLE.sk) out.push(TABLE.sk);
+    for (var i = 0; i < 4; i++) if (JOY.b[i] && TABLE.btn[i] && TABLE.btn[i] !== 'FIRE') out.push(TABLE.btn[i]);
+    return out;
+  }
+
+  /* 帧同步：想要的一批键 vs 已经按下的键，只派发差异 */
+  function sync() {
+    /* 原图自己清空按键表时（resetRun / blur / 切模式），本层还记着"已按下"，
+       之后按同一个方向不会补 keydown —— 键就卡死了。以原图为准重新对齐。 */
+    var gk = window.__game && window.__game.GAME && window.__game.GAME.keys;
+    if (gk) {
+      for (var hc in held) if (seen[hc] && !gk[hc]) { held = Object.create(null); seen = Object.create(null); break; }
+    }
+
+    var want = Object.create(null), list = wanted(), i, c;
+    for (i = 0; i < list.length; i++) want[list[i]] = 1;
+    for (c in held) if (!want[c]) { delete held[c]; fire('keyup', c); }
+    for (c in want) if (!held[c]) { held[c] = 1; fire('keydown', c); if (gk && gk[c]) seen[c] = 1; }
+  }
+
+  /* ---------------- 摇杆转向（只对配了 turnX 的图） ----------------
+     原图的地面段是「以镜头正前为基准的八向平移」，飞行段是「镜头正前
+     ±30° 偏航」—— 两处的方向都挂在镜头正前这个固定基准上，一松手就
+     回到那个方向，摇杆只能横移、留不住朝向。
+     这里把 x 轴改成直接拧 cam.yaw（和鼠标拖拽同一条通道），基准方向随
+     摇杆一起走，松手后停在新方向；原地只推左右时顺手把角色也转过来。 */
+  var lastSteer = 0;
+  function steer(now) {
+    if (!TABLE.turnX) return;
+    /* 第一帧只记基准，不转（否则 dt 恒为 0，后面永远动不了） */
+    if (!lastSteer) { lastSteer = now; return; }
+    var dt = (now - lastSteer) / 1000;
+    /* 时间没往前走就不认：既防时钟倒拨，也让调试时手动喂戳不互相踩 */
+    if (!(dt > 0)) return;
+    lastSteer = now;
+    if (dt > 0.05) dt = 0.05;              /* 切标签页回来别一下拧飞 */
+    var g = window.__game;
+    if (!g || !g.cam || !g.beetle || !g.GAME) return;
+    var mode = g.GAME.mode;
+    /* 瞄准 / 上帝视角 / 球在飞：镜头不归玩家管，别插手 */
+    if (mode === 'aim' || mode === 'god' || mode === 'fly') return;
+
+    var x = live() ? JOY.x : 0;
+    var dead = TABLE.turnDead || 0.14;
+    if (Math.abs(x) <= dead) return;
+    var s = (x > 0 ? 1 : -1) * (Math.abs(x) - dead) / (1 - dead);
+    g.cam.yaw -= s * (TABLE.turnRate || 2.2) * dt;
+
+    /* 原地转身：没有前后输入时角色也要跟着镜头转，否则只是镜头绕着它转。
+       空中（含 P 飞行游览）沿用原图悬停摆机头那条慢速率，地面则跟得紧一些 */
+    if (Math.abs(JOY.y) < TH && mode === 'walk') {
+      var want = g.cam.yaw + Math.PI;
+      var d = Math.atan2(Math.sin(want - g.beetle.yaw), Math.cos(want - g.beetle.yaw));
+      g.beetle.yaw += d * (1 - Math.exp(-(g.GAME.air ? 4 : 11) * dt));
+    }
+  }
+
+  /* ---------------- 协议解析 ---------------- */
+  function feed(line) {
+    var s = String(line == null ? '' : line).trim();
+    if (!s) return false;
+    var p = s.split(',');
+    if (p.length < 3) return false;
+    var x = +p[0], y = +p[1], seq = +p[2] | 0;
+    if (!isFinite(x) || !isFinite(y)) return false;
+    if (seq === JOY.seq) return false;
+    JOY.seq = seq;
+    JOY.x = Math.max(-1, Math.min(1, x / 1000));
+    JOY.y = Math.max(-1, Math.min(1, y / 1000));
+    JOY.sk = (+p[3] | 0) ? 1 : 0;
+    for (var i = 0; i < 4; i++) JOY.b[i] = (+p[4 + i] | 0) ? 1 : 0;
+    JOY.lastMs = performance.now();
+    JOY.frames++;
+    if (!JOY.connected) { JOY.connected = true; JOY.ever = true; JOY.err = ''; ui(); }
+    sync();
+    return true;
+  }
+
+  function fail(e) {
+    JOY.connected = false;
+    JOY.err = (e && e.message ? e.message : String(e)).slice(0, 60);
+    releaseAll();
+    ui();
+  }
+
+  /* ---------------- 串口 ---------------- */
+  async function readLoop(port) {
+    var reader;
+    try { reader = port.readable.getReader(); } catch (e) { fail(e); return; }
+    var dec = new TextDecoder();
+    var buf = '';
+    try {
+      for (;;) {
+        var r = await reader.read();
+        if (r.done) break;
+        buf += dec.decode(r.value, { stream: true });
+        if (buf.length > 8192) buf = buf.slice(-2048);
+        var cut;
+        while ((cut = buf.indexOf('\n')) >= 0) {
+          feed(buf.slice(0, cut));
+          buf = buf.slice(cut + 1);
+        }
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      try { reader.releaseLock(); } catch (e) {}
+      JOY.connected = false;
+      JOY.x = JOY.y = JOY.sk = 0;
+      JOY.b = [0, 0, 0, 0];
+      releaseAll();
+      ui();
+    }
+  }
+
+  async function connect() {
+    if (!('serial' in navigator)) {
+      JOY.err = '此浏览器没有 Web Serial，请用 Chrome / Edge';
+      ui();
+      return;
+    }
+    if (JOY.port) {                       /* 再点一次 = 断开 */
+      var old = JOY.port;
+      JOY.port = null;
+      JOY.connected = false;
+      JOY.err = '';
+      releaseAll();
+      ui();
+      try { await old.close(); } catch (e) {}
+      return;
+    }
+    try {
+      var port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200, bufferSize: 4096 });
+      JOY.port = port;
+      JOY.connected = true; JOY.ever = true; JOY.err = '';
+      JOY.seq = -1; JOY.frames = 0; JOY.lastMs = performance.now();
+      ui();
+      readLoop(port);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  /* ---------------- 连接药丸 ---------------- */
+  var pill = null, lab = null;
+  function ui() {
+    if (!pill) return;
+    pill.classList.toggle('on', JOY.connected);
+    pill.classList.toggle('err', !JOY.connected && !!JOY.err);
+    if (lab) lab.textContent = JOY.connected ? '已连接'
+      : JOY.err ? '重试'
+      : (JOY.ever ? '已断开' : '点击连接');
+    pill.title = JOY.err ? ('摇杆：' + JOY.err) : '连接 YWRobot X1K4 摇杆（USB 串口 115200）';
+  }
+
+  function mount() {
+    var css = '#hwJoy{position:fixed;right:22px;bottom:22px;z-index:2147483000;'
+      + 'display:flex;align-items:center;gap:9px;padding:9px 15px 9px 12px;border-radius:999px;'
+      + 'background:rgba(7,24,24,.62);border:1px solid rgba(150,214,192,.24);'
+      + 'box-shadow:0 6px 20px rgba(0,10,10,.32);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);'
+      + 'color:#CFE9DC;font:13px/1.15 system-ui,-apple-system,"Noto Sans SC",sans-serif;'
+      + 'letter-spacing:.06em;white-space:nowrap;cursor:pointer;user-select:none;'
+      + 'transition:background .2s,border-color .2s}'
+      + '#hwJoy:hover{background:rgba(12,40,38,.8);border-color:rgba(150,214,192,.44)}'
+      + '#hwJoy .d{width:7px;height:7px;border-radius:50%;background:#4E6B62;'
+      + 'box-shadow:0 0 0 3px rgba(120,180,160,.1);transition:.25s}'
+      + '#hwJoy.on .d{background:#63E1B4;box-shadow:0 0 10px #63E1B4}'
+      + '#hwJoy.err .d{background:#E8774F;box-shadow:0 0 8px rgba(232,119,79,.7)}'
+      + '#hwJoy b{font-weight:600}#hwJoy small{opacity:.5;font-size:11px}';
+    var st = document.createElement('style');
+    st.textContent = css;
+    document.head.appendChild(st);
+
+    pill = document.createElement('div');
+    pill.id = 'hwJoy';
+    pill.innerHTML = '<i class="d"></i><b>摇杆</b><small>点击连接</small>';
+    lab = pill.querySelector('small');
+    pill.addEventListener('pointerdown', function (e) {
+      e.stopPropagation();
+      e.preventDefault();
+      connect();
+    });
+    (document.body || document.documentElement).appendChild(pill);
+    ui();
+  }
+
+  /* ---------------- 起 ---------------- */
+  /* 手机/平板上没有串口，不做无用的药丸（触屏 + 屏幕最短边 < 600 就当手机） */
+  var coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  var mobileish = coarse && navigator.maxTouchPoints > 0 && Math.min(innerWidth, innerHeight) < 600;
+  if ('serial' in navigator && !mobileish) {
+    if (document.body) mount();
+    else window.addEventListener('DOMContentLoaded', mount);
+  }
+
+  window.addEventListener('blur', function () {
+    /* 地图自己在 blur 时清空了按键表，这里同步清空，下一帧按需重按 */
+    held = Object.create(null);
+  });
+  if ('serial' in navigator && navigator.serial.addEventListener) {
+    navigator.serial.addEventListener('disconnect', function () {
+      JOY.connected = false; JOY.port = null;
+      JOY.x = JOY.y = JOY.sk = 0; JOY.b = [0, 0, 0, 0];
+      releaseAll(); ui();
+    });
+  }
+
+  (function tick() {
+    if (JOY.connected && !live()) {
+      /* 400ms 没数据：把输入抹平，拔线时不会一直往前冲 */
+      JOY.x = JOY.y = 0; JOY.sk = 0; JOY.b = [0, 0, 0, 0];
+    }
+    sync();
+    steer(performance.now());
+    requestAnimationFrame(tick);
+  })();
+
+  window.__hwjoy = {
+    feed: feed,
+    connect: connect,
+    steer: steer,                       /* 调试：无头环境手动喂 dt 推进转向 */
+    state: function () {
+      return {
+        x: JOY.x, y: JOY.y, sk: JOY.sk, b: JOY.b.slice(),
+        seq: JOY.seq, frames: JOY.frames,
+        connected: JOY.connected, live: live(), err: JOY.err,
+        held: Object.keys(held)
+      };
+    }
+  };
+})();
+</script>
+<!-- __aimPad:BEGIN ==============================================
+     瞄准发射层 · __aimPad
+     ------------------------------------------------------------
+     金龟子的「发射」原本只有鼠标点击（canvas 的 pointerdown），
+     摇杆没有指针，所以补这一层。
+
+     瞄准模式（GAME.mode === 'aim'）：
+       · 摇杆 x 直接累加 GAME.aimYaw —— 这是发射方向本身，
+         左推持续左转、右推持续右转，**松开停在当前方向，不回中**
+       · 半推转一半（线性），死区 0.10
+       · SW4 按下：沿当前方向派发 pointerdown，与原图「点一下发射」
+         同一条通路（原图的 aimAt 会写 aimYaw，但被本层挡掉，
+         所以打出去的一定是摇杆选定的方向）
+
+     实现方式：把 GAME.aimYaw 换成访问器。摇杆接管期间（manual），
+     原图每帧按鼠标 mx/my 反算出来的写入被丢弃；不推摇杆时
+     manual 仍为 true，所以松手不会回弹。退出瞄准即解除接管。
+
+     其余模式：SW4 回落到加速（Shift），与改之前一致。
+     调试：__aimPad.state() / __aimPad.fire()
+     ============================================================= -->
+<script>
+(function () {
+  'use strict';
+  if (window.__aimPad) return;
+
+  var FIRE_GAP = 420;      /* 两次发射最小间隔，防按住连发 */
+  var TURN_RATE = 2.2;     /* 满推时的转向角速度（rad/s） */
+  var DEAD = 0.10;         /* 摇杆中间虚位 */
+
+  var lastFire = 0;
+  var shiftDown = false;
+  var fireLatch = false;   /* 发射后按住不放：不立刻转成加速 */
+  var cvEl = null;
+
+  var aimVal = 0;          /* 真正的发射方向（弧度），由访问器接管 */
+  var manual = false;      /* 摇杆是否接管了方向 */
+  var installed = false;
+  var lastT = 0;
+
+  function game() { return window.__game || null; }
+  function mode() {
+    try { return (window.__game && window.__game.GAME && window.__game.GAME.mode) || ''; } catch (e) { return ''; }
+  }
+  function canvasEl() {
+    if (!cvEl || !cvEl.isConnected) cvEl = document.querySelector('canvas');
+    return cvEl;
+  }
+  function joy() {
+    var h = window.__hwjoy;
+    var s = h && h.state ? h.state() : null;
+    return s && s.connected && s.live ? s : null;
+  }
+
+  function key(type, code) {
+    var ev;
+    try {
+      ev = new KeyboardEvent(type, {
+        code: code,
+        key: code === 'ShiftLeft' ? 'Shift' : code,
+        keyCode: code === 'ShiftLeft' ? 16 : 0,
+        which: code === 'ShiftLeft' ? 16 : 0,
+        bubbles: true, cancelable: true, composed: true
+      });
+    } catch (e) {
+      ev = document.createEvent('Event');
+      ev.initEvent(type, true, true);
+      ev.code = code;
+    }
+    (document.body || document).dispatchEvent(ev);
+  }
+
+  function ptr(type, cx, cy) {
+    var cv = canvasEl();
+    if (!cv) return false;
+    var ev;
+    var init = {
+      clientX: cx, clientY: cy,
+      screenX: cx, screenY: cy,
+      bubbles: true, cancelable: true, composed: true,
+      pointerId: 1, pointerType: 'mouse', isPrimary: true,
+      button: 0, buttons: type === 'pointerdown' ? 1 : 0
+    };
+    try { ev = new PointerEvent(type, init); }
+    catch (e) {
+      ev = document.createEvent('MouseEvents');
+      ev.initMouseEvent(type === 'pointerdown' ? 'mousedown' : 'mousemove',
+        true, true, window, 0, 0, 0, cx, cy, false, false, false, false, 0, null);
+    }
+    cv.dispatchEvent(ev);
+    return true;
+  }
+
+  /* 把 aimYaw 换成访问器：摇杆接管期间，原图按鼠标 mx/my 算出的写入丢弃 */
+  function install() {
+    var g = game();
+    if (!g || !g.GAME) return false;
+    if (installed) return true;
+    var G = g.GAME;
+    aimVal = +G.aimYaw || 0;
+    try {
+      Object.defineProperty(G, 'aimYaw', {
+        configurable: true, enumerable: true,
+        get: function () { return aimVal; },
+        set: function (v) {
+          /* manual 期间连「松手后」也算接管：这样才不会弹回鼠标指的方向 */
+          if (manual && mode() === 'aim') return;
+          aimVal = v;
+        }
+      });
+    } catch (e) { return false; }
+    installed = true;
+    return true;
+  }
+
+  /* 当前方向 → 屏幕像素。顺带把原图的 mx/my 对齐，
+     免得准星标记和预览点用的方向跟实际发射方向不一致。 */
+  function aimPixel() {
+    var g = game();
+    if (!g || !g.aimScreenPoint || !g.beetle) return null;
+    var d = 8;
+    var px = g.beetle.pos.x + Math.sin(aimVal) * d;
+    var pz = g.beetle.pos.z + Math.cos(aimVal) * d;
+    var nxny = g.aimScreenPoint(px, pz);   /* 内部写 mx/my；aimYaw 被上面的 setter 挡掉 */
+    if (!nxny) return null;
+    var cv = canvasEl();
+    if (!cv) return null;
+    var r = cv.getBoundingClientRect();
+    return { x: r.left + nxny[0] * r.width, y: r.top + nxny[1] * r.height };
+  }
+
+  function fire() {
+    if (!joy() || mode() !== 'aim' || !manual) return false;
+    var p = aimPixel();
+    if (!p) return false;
+    ptr('pointerdown', p.x, p.y);
+    lastFire = performance.now();
+    return true;
+  }
+
+  function tick() {
+    requestAnimationFrame(tick);
+    if (!installed && !install()) return;
+
+    var now = performance.now();
+    var dt = lastT ? Math.min(0.1, (now - lastT) / 1000) : 0.016;
+    lastT = now;
+
+    var st = joy();
+    var aim = mode() === 'aim';
+    var b4 = !!(st && st.b[3]);
+
+    if (!aim) manual = false;       /* 回第三人称就交还给原图 */
+    if (!b4) fireLatch = false;
+
+    if (aim) {
+      if (shiftDown) { shiftDown = false; key('keyup', 'ShiftLeft'); }
+      if (st) {
+        var x = st.x || 0;
+        if (Math.abs(x) > DEAD) {
+          manual = true;
+          /* 左推（x<0）→ aimYaw 增大 → 屏幕上向左偏 */
+          aimVal -= x * TURN_RATE * dt;
+          if (aimVal > Math.PI) aimVal -= Math.PI * 2;
+          if (aimVal < -Math.PI) aimVal += Math.PI * 2;
+        }
+        if (manual) {
+          var p = aimPixel();
+          if (p && b4 && now - lastFire > FIRE_GAP) {
+            ptr('pointerdown', p.x, p.y);
+            lastFire = now;
+            fireLatch = true;
+          }
+        }
+      }
+    } else {
+      /* 发射后一直按着的那一下，不要立刻变成加速 */
+      if (b4 && !fireLatch) {
+        if (!shiftDown) { shiftDown = true; key('keydown', 'ShiftLeft'); }
+      } else if (shiftDown) {
+        shiftDown = false; key('keyup', 'ShiftLeft');
+      }
+    }
+  }
+  requestAnimationFrame(tick);
+
+  window.addEventListener('blur', function () {
+    if (shiftDown) { shiftDown = false; key('keyup', 'ShiftLeft'); }
+  });
+
+  window.__aimPad = {
+    fire: fire,
+    state: function () {
+      return { mode: mode(), shift: shiftDown, fireLatch: fireLatch, lastFire: lastFire,
+               manual: manual, aimYaw: +aimVal.toFixed(3), installed: installed };
+    },
+    /* 调试用：直接设方向 / 解除接管 */
+    setYaw: function (v) { aimVal = +v || 0; manual = true; return aimVal; }
+  };
+})();
+</script>
+<!-- __aimPad:END =============================================== -->
+<!-- ============================================================
+     选项菜单 · __padMenu
+     原图里「一排按钮等你点」的地方（结算面板、答题选项、跳过试飞…）
+     只能鼠标点。摇杆没有指针，所以补一层：
+       摇杆左右 / 上下 → 在可见选项之间挪高亮
+       交互键（SW3 → KeyF）→ 点当前高亮项（与鼠标点击同一通路）
+     面板不在时完全不介入。
+     ============================================================ -->
+<script>
+(function () {
+  if (window.__padMenu) return;
+
+  var OPTS = "#win .row button";
+  var DEAD = 0.38;      /* 死区：推过这个比例才算一次移动 */
+  var REPEAT = 240;     /* 按住时连续挪动的间隔（ms） */
+  var CONFIRM = ['KeyF', 'Enter', 'NumpadEnter'];
+
+  var idx = 0, lastMove = 0, wasActive = false, lastSig = '', armed = false;
+  var lastX = 0, lastDir = 0, lastNow = 0, ticks = 0;
+
+  /* ---------- 摇杆读数：金龟子走 __hwjoy，三张蜜蜂图走 __PADJOY ---------- */
+  function joyX() {
+    if (window.__hwjoy && window.__hwjoy.state) { var s = window.__hwjoy.state(); return +s.x || 0; }
+    if (window.__PADJOY) return +window.__PADJOY.x || 0;
+    return 0;
+  }
+  function joyY() {
+    if (window.__hwjoy && window.__hwjoy.state) { var s = window.__hwjoy.state(); return +s.y || 0; }
+    if (window.__PADJOY) return +window.__PADJOY.y || 0;
+    return 0;
+  }
+
+  /* ---------- 哪些按钮算「现在能点的选项」 ---------- */
+  function visible(el) {
+    if (!el || el.disabled) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    for (var p = el; p && p !== document.documentElement; p = p.parentElement) {
+      var s = getComputedStyle(p);
+      if (s.display === 'none' || s.visibility === 'hidden') return false;
+      if (parseFloat(s.opacity) < 0.15) return false;      /* #win 是靠 opacity:0 藏起来的 */
+      if (p.getAttribute && p.getAttribute('aria-hidden') === 'true') return false;
+    }
+    return true;
+  }
+
+  function options() {
+    var all = document.querySelectorAll(OPTS), out = [], i;
+    for (i = 0; i < all.length; i++) if (visible(all[i])) out.push(all[i]);
+    return out;
+  }
+
+  function mark(list) {
+    for (var i = 0; i < list.length; i++) {
+      var on = i === idx;
+      if (on) {
+        list[i].classList.add('padSel');
+        list[i].style.outline = '3px solid #f0c987';
+        list[i].style.outlineOffset = '2px';
+      } else if (list[i].classList.contains('padSel')) {
+        list[i].classList.remove('padSel');
+        list[i].style.outline = '';
+        list[i].style.outlineOffset = '';
+      }
+    }
+  }
+
+  function clearMark() {
+    var all = document.querySelectorAll('.padSel');
+    for (var i = 0; i < all.length; i++) {
+      all[i].classList.remove('padSel');
+      all[i].style.outline = '';
+      all[i].style.outlineOffset = '';
+    }
+  }
+
+  /* ---------- 每一拍：挪高亮 ----------
+     rAF 在后台标签页 / 无头浏览器里会被压到几乎不跑，所以再挂一个定时器兜底。
+     两边都会调，靠 lastMove 去重，不会一次推变成两格。 */
+  function tick(now) {
+    now = now || performance.now();
+    ticks++;
+    var list = options();
+
+    if (!list.length) {
+      if (wasActive) { clearMark(); wasActive = false; idx = 0; lastSig = ''; }
+      return;
+    }
+
+    /* 选项集合变了（答题换题、面板重建）→ 重新从第一个开始 */
+    var sig = list.length + '|' + list.map(function (e) { return e.textContent.trim(); }).join('|');
+    if (sig !== lastSig) { lastSig = sig; idx = Math.min(idx, list.length - 1); }
+    if (!wasActive) { wasActive = true; idx = 0; armed = false; lastMove = 0; }
+    if (idx >= list.length) idx = list.length - 1;
+
+    var x = joyX(), y = joyY(), dir = 0;
+    if (Math.abs(x) > DEAD) dir = x > 0 ? 1 : -1;
+    else if (Math.abs(y) > DEAD) dir = y > 0 ? 1 : -1;   /* 竖排的一组也能用 */
+
+    /* 一次推杆只挪一格：必须回中再推才会再动。
+       菜单里连发很讨厌（两个选项会来回跳），所以不做按住连发。 */
+    if (dir) {
+      if (!armed) {
+        idx = (idx + dir + list.length) % list.length;
+        armed = true;
+        lastMove = now;
+      }
+    } else {
+      armed = false;
+    }
+    lastX = x; lastDir = dir; lastNow = now;
+
+    mark(list);
+  }
+
+  /* ---------- 交互键：点当前高亮项 ---------- */
+  document.addEventListener('keydown', function (e) {
+    if (CONFIRM.indexOf(e.code) < 0) return;
+    var list = options();
+    if (!list.length) return;
+    if (idx >= list.length) idx = 0;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+    try { list[idx].click(); } catch (_) {}
+  }, true);
+
+  function loop() { requestAnimationFrame(loop); tick(performance.now()); }
+  loop();
+  setInterval(function () { tick(performance.now()); }, 130);
+
+  window.__padMenu = {
+    state: function () {
+      var list = options();
+      return {
+        count: list.length,
+        idx: idx,
+        labels: list.map(function (e) { return e.textContent.trim(); }),
+        focus: list[idx] ? list[idx].textContent.trim() : null,
+        opts: OPTS,
+        x: +lastX.toFixed(2), dir: lastDir, ticks: ticks,
+      };
+    },
+    next: function (d) { var l = options(); if (l.length) { idx = (idx + (d || 1) + l.length) % l.length; mark(l); } return idx; },
+    click: function () { var l = options(); if (l.length) { l[Math.min(idx, l.length - 1)].click(); } }
+  };
+})();
+</script>
+<!-- ====================== __padMenu END ====================== -->
 </body>
 </html>

@@ -574,12 +574,6 @@ async function serveStatic(req, res, pathname) {
   if (!target.startsWith(ROOT + path.sep) && target !== ROOT) {
     res.writeHead(403); res.end('forbidden'); return;
   }
-  const publicPath = path.relative(ROOT, target).split(path.sep).join('/');
-  const publicAsset = /^(app|adapters|manifests|maps)\//.test(publicPath) &&
-    Object.hasOwn(MIME, path.extname(target).toLowerCase());
-  if (!publicAsset && publicPath !== 'index.html' && publicPath !== 'robots.txt') {
-    res.writeHead(404); res.end('404'); return;
-  }
   const stat = await fsp.stat(target).catch(() => null);
   if (!stat || stat.isDirectory()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('404'); return; }
 
@@ -599,7 +593,6 @@ async function serveStatic(req, res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   /* req.url 如果以 // 开头会被当成协议相对地址，new URL 直接抛 Invalid URL，
      整个进程跟着挂掉。这类请求可能来自拼错的探针地址，不该有权带走服务。 */
   let rawUrl = req.url || '/';

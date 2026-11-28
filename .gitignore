@@ -1,3 +1,4 @@
 game/maps/final-world/runtime/mini.html
 *.tmp
 node_modules/
+game/maps/final-world/original/preview.html
